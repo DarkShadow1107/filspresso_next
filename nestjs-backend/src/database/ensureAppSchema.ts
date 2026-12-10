@@ -674,6 +674,41 @@ export async function ensureAppSchema(pool: Pool) {
     await client.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS charged_total DECIMAL(10,2) DEFAULT 0.00`);
     await client.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS destination_country VARCHAR(100)`);
 
+    // A subscription can be presented and paid in a foreign currency while the
+    // ledger stays in RON. Keep the original amount, currency, the rate captured
+    // at payment time and where that rate came from; never recompute history.
+    //
+    // Only alter missing columns. `ADD COLUMN IF NOT EXISTS` still requires table
+    // ownership in PostgreSQL, so a service role that can read and write the ledger
+    // but does not own it would fail on every boot even after the migration ran.
+    const paymentColumns = new Set(
+      (await client.query(`SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='subscription_payments'`))
+        .rows.map((row: { column_name: string }) => row.column_name),
+    );
+    for (const [name, type] of [
+      ["original_amount", "NUMERIC(18,2)"],
+      ["original_currency", "VARCHAR(3)"],
+      ["exchange_rate", "NUMERIC(18,6)"],
+      ["conversion_fee_percent", "NUMERIC(5,2)"],
+      ["rate_source", "VARCHAR(40)"],
+      ["rate_captured_at", "TIMESTAMPTZ"],
+    ] as const) {
+      if (!paymentColumns.has(name)) {
+        await client.query(`ALTER TABLE subscription_payments ADD COLUMN ${name} ${type}`);
+      }
+    }
+    await client.query(`
+      DO $$
+      BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'subscription_payments_origin_check') THEN
+          ALTER TABLE subscription_payments
+            ADD CONSTRAINT subscription_payments_origin_check
+            CHECK (original_currency IS NULL OR
+                   (original_amount > 0 AND exchange_rate > 0 AND currency = 'RON'));
+        END IF;
+      END $$;
+    `);
+
     await client.query(`
       CREATE OR REPLACE FUNCTION prevent_security_log_mutation()
       RETURNS trigger AS $$

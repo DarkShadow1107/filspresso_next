@@ -1310,12 +1310,19 @@ export default React.memo(function CoffeeRecommender() {
 	useEffect(() => {
 		if (typeof document === "undefined") return;
 		const cls = "recommender-open";
+		const previousHtmlOverflow = document.documentElement.style.overflow;
 		if (open) {
 			document.body.classList.add(cls);
+			// The page scrollbar lives on <html> in Chromium, so hiding only the body
+			// leaves it visible beside the popup.
+			document.documentElement.style.overflow = "hidden";
 		} else {
 			document.body.classList.remove(cls);
 		}
-		return () => document.body.classList.remove(cls);
+		return () => {
+			document.body.classList.remove(cls);
+			document.documentElement.style.overflow = previousHtmlOverflow;
+		};
 	}, [open]);
 
 	const toggleNote = useCallback((note: string) => {

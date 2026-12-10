@@ -2,9 +2,11 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  ServiceUnavailableException,
 } from "@nestjs/common";
 import { DatabaseService } from "../database/database.service";
 import { ChargeProvider } from "../billing/charge-provider";
+import { FxRatesService } from "../orders/fx-rates.service";
 
 export const SUBSCRIPTION_PRICES: Record<string, Record<string, number>> = {
   free: { monthly: 0, annual: 0 },
@@ -98,7 +100,32 @@ const REFUND_WINDOW_DAYS = Math.max(
 @Injectable()
 export class SubscriptionsService {
   constructor(  private readonly chargeProvider: ChargeProvider,
-    private readonly db: DatabaseService) {}
+    private readonly db: DatabaseService,
+    private readonly fx?: FxRatesService) {}
+
+  /**
+   * Snapshot the customer-facing currency at checkout.
+   *
+   * The ledger stays in RON. This records what the customer saw, which currency it
+   * was and the rate/fee used at that moment, so a later rate change cannot rewrite
+   * the receipt. Resolved before opening a database transaction: a slow FX provider
+   * must not hold a pooled connection.
+   */
+  private async paymentOrigin(amountRon: number, currencyCode: unknown) {
+    const code = String(currencyCode || "RON").trim().toUpperCase();
+    if (!/^[A-Z]{3}$/.test(code)) throw new BadRequestException({ error: "Invalid payment currency" });
+    if (code === "RON") {
+      return { originalAmount: amountRon, originalCurrency: "RON", exchangeRate: 1,
+        conversionFeePercent: 0, rateSource: "base", rateCapturedAt: new Date().toISOString() };
+    }
+    if (!this.fx?.supports(code)) throw new BadRequestException({ error: "Unsupported payment currency" });
+    const resolved = await this.fx.resolve(code);
+    const fee = Number(resolved.feePercent) || 0;
+    const originalAmount = roundHalfUp(amountRon * resolved.rate * (1 + fee / 100), 2);
+    if (!(resolved.rate > 0) || !(originalAmount > 0)) throw new ServiceUnavailableException({ error: "FX_UNAVAILABLE" });
+    return { originalAmount, originalCurrency: code, exchangeRate: resolved.rate,
+      conversionFeePercent: fee, rateSource: resolved.source, rateCapturedAt: new Date().toISOString() };
+  }
 
   /**
    * The price table, for a checkout that must quote the server's number.
@@ -266,7 +293,7 @@ export class SubscriptionsService {
 
   async createSubscription(accountId: number, body: {
     tier?: string; billingCycle?: string; cardId?: number; cardLastFour?: string;
-    cardType?: string; reference?: string; idempotencyKey?: string;
+    cardType?: string; reference?: string; idempotencyKey?: string; currencyCode?: string;
   }) {
     const { tier, billingCycle, cardId } = body;
     if (!tier || !["free", "basic", "plus", "pro", "max", "ultimate"].includes(String(tier))) {
@@ -276,6 +303,7 @@ export class SubscriptionsService {
       throw new BadRequestException({ error: "Invalid billing cycle" });
     }
     const price = tier === "free" ? 0 : (SUBSCRIPTION_PRICES[tier]?.[billingCycle as string] ?? 0);
+    const origin = await this.paymentOrigin(price, body.currencyCode);
     const startDate = new Date().toISOString().split("T")[0];
     const renewalDate = tier === "free" ? null : calculateRenewalDate(billingCycle as string);
     const pool = this.db.getPool();
@@ -312,8 +340,11 @@ export class SubscriptionsService {
           `INSERT INTO subscription_payments
              (account_id, tier, billing_cycle, amount_ron, currency, card_id,
               payment_status, fulfilment_status, reference, idempotency_key,
-              subscription_id, card_last_four_snapshot, card_type_snapshot)
-            VALUES ($1, $2, $3, $4, 'RON', $5, 'paid', 'delivered', $6, $7, $8, $9, $10)
+              subscription_id, card_last_four_snapshot, card_type_snapshot,
+              original_amount, original_currency, exchange_rate, conversion_fee_percent,
+              rate_source, rate_captured_at)
+            VALUES ($1, $2, $3, $4, 'RON', $5, 'paid', 'delivered', $6, $7, $8, $9, $10,
+                    $11, $12, $13, $14, $15, $16)
            ON CONFLICT (account_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING`,
           [
             accountId,
@@ -326,6 +357,8 @@ export class SubscriptionsService {
             subscriptionId,
             /^\d{4}$/.test(String(body.cardLastFour ?? "")) ? String(body.cardLastFour) : null,
             /^[a-z][a-z -]{0,39}$/i.test(String(body.cardType ?? "")) ? String(body.cardType).trim() : null,
+            origin.originalAmount, origin.originalCurrency, origin.exchangeRate,
+            origin.conversionFeePercent, origin.rateSource, origin.rateCapturedAt,
           ],
         );
       }
@@ -334,10 +367,12 @@ export class SubscriptionsService {
     } catch (e) { await client.query("ROLLBACK").catch(() => undefined); throw e; } finally { client.release(); }
   }
 
-  async changeSubscription(accountId: number, body: { tier?: string; billingCycle?: string; cardId?: number; cardLastFour?: string; cardType?: string }) {
+  async changeSubscription(accountId: number, body: { tier?: string; billingCycle?: string; cardId?: number; cardLastFour?: string; cardType?: string; currencyCode?: string }) {
     const { tier, billingCycle, cardId } = body;
     if (!tier || !["basic", "plus", "pro", "max", "ultimate"].includes(String(tier))) throw new BadRequestException({ error: "Invalid subscription tier" });
     if (!["monthly", "annual"].includes(String(billingCycle || ""))) throw new BadRequestException({ error: "Invalid billing cycle" });
+    const price = SUBSCRIPTION_PRICES[tier]?.[billingCycle as string] ?? 0;
+    const origin = await this.paymentOrigin(price, body.currencyCode);
     const pool = this.db.getPool();
     const client = await pool.connect();
     try {
@@ -363,7 +398,6 @@ export class SubscriptionsService {
       const currentSub = cr.rows[0];
       if (!currentSub) { await client.query("ROLLBACK"); throw new BadRequestException({ error: "No active subscription to change from" }); }
       await client.query(`DELETE FROM user_subscriptions WHERE account_id = $1 AND status = 'scheduled'`, [accountId]);
-      const price = SUBSCRIPTION_PRICES[tier]?.[billingCycle as string] ?? 0;
       const useCardId = cardId || currentSub.card_id;
       let paymentCardLastFour = body.cardLastFour ?? currentSub.card_last_four ?? currentSub.card_last_four_snapshot;
       let paymentCardType = body.cardType ?? currentSub.card_type ?? currentSub.card_type_snapshot;
@@ -390,14 +424,19 @@ export class SubscriptionsService {
             `INSERT INTO subscription_payments
                (account_id, tier, billing_cycle, amount_ron, currency, card_id,
                 payment_status, fulfilment_status, reference, idempotency_key,
-                subscription_id, card_last_four_snapshot, card_type_snapshot)
-             VALUES ($1, $2, $3, $4, 'RON', $5, 'paid', 'delivered', $6, $6, $7, $8, $9)
+                subscription_id, card_last_four_snapshot, card_type_snapshot,
+                original_amount, original_currency, exchange_rate, conversion_fee_percent,
+                rate_source, rate_captured_at)
+             VALUES ($1, $2, $3, $4, 'RON', $5, 'paid', 'delivered', $6, $6, $7, $8, $9,
+                     $10, $11, $12, $13, $14, $15)
              ON CONFLICT (account_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING`,
             [
               accountId, tier, billingCycle, price, useCardId,
               `sim-sub-${subscriptionId}`, subscriptionId,
               /^\d{4}$/.test(String(paymentCardLastFour ?? "")) ? String(paymentCardLastFour) : null,
               /^[a-z][a-z -]{0,39}$/i.test(String(paymentCardType ?? "")) ? String(paymentCardType).trim() : null,
+              origin.originalAmount, origin.originalCurrency, origin.exchangeRate,
+              origin.conversionFeePercent, origin.rateSource, origin.rateCapturedAt,
             ],
           );
         }
@@ -671,7 +710,9 @@ export class SubscriptionsService {
        `SELECT p.id, p.tier, p.billing_cycle, p.amount_ron, p.currency, p.payment_status,
                p.fulfilment_status, p.reference, p.created_at,
                COALESCE(c.card_last_four, p.card_last_four_snapshot) AS card_last_four,
-               COALESCE(c.card_type, p.card_type_snapshot) AS card_type
+               COALESCE(c.card_type, p.card_type_snapshot) AS card_type,
+               p.original_amount, p.original_currency, p.exchange_rate,
+               p.conversion_fee_percent, p.rate_source, p.rate_captured_at
          FROM subscription_payments p
          LEFT JOIN user_cards c ON c.id = p.card_id
         WHERE p.account_id = $1
@@ -688,6 +729,12 @@ export class SubscriptionsService {
       // Last four only, the same as the subscription card view. Never the number itself.
       cardLastFour: row.card_last_four ?? null,
       cardType: row.card_type ?? null,
+      originalAmount: row.original_amount == null ? null : Number(row.original_amount),
+      originalCurrency: row.original_currency ?? null,
+      exchangeRate: row.exchange_rate == null ? null : Number(row.exchange_rate),
+      conversionFeePercent: row.conversion_fee_percent == null ? null : Number(row.conversion_fee_percent),
+      rateSource: row.rate_source ?? null,
+      rateCapturedAt: row.rate_captured_at ?? null,
       paymentStatus: row.payment_status,
       fulfilmentStatus: row.fulfilment_status,
       reference: row.reference,

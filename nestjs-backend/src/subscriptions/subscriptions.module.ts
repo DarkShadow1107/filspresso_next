@@ -4,9 +4,10 @@ import { SubscriptionsService } from "./subscriptions.service";
 import { SubscriptionRenewalScheduler } from "./subscriptions-renewal.scheduler";
 import { DatabaseModule } from "../database/database.module";
 import { BillingModule } from "../billing/billing.controller";
+import { OrdersModule } from "../orders/orders.module";
 
 @Module({
-	imports: [DatabaseModule, forwardRef(() => BillingModule)],
+	imports: [DatabaseModule, forwardRef(() => BillingModule), OrdersModule],
 	controllers: [SubscriptionsController],
 	providers: [
 		SubscriptionsService,

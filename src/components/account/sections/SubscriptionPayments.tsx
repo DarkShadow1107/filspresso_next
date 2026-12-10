@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import RefreshIcon from "@/icons/refresh-icon";
 import { CreditCard } from "@/icons";
 
@@ -12,7 +12,9 @@ import { CreditCard } from "@/icons";
  * is the state a customer would ring us about, and it cannot exist if the two are collapsed
  * into a single word.
  *
- * Note that nothing here is a parcel. "Delivered" means the plan was provisioned.
+ * The ledger is in RON. A checkout presented in another currency also records the original
+ * amount, currency and the rate used at that moment; the receipt shows both rather than
+ * re-converting today.
  */
 
 type Payment = {
@@ -22,6 +24,13 @@ type Payment = {
 	amountRon: number;
 	currency: string;
 	cardLastFour: string | null;
+	cardType: string | null;
+	originalAmount: number | null;
+	originalCurrency: string | null;
+	exchangeRate: number | null;
+	conversionFeePercent: number | null;
+	rateSource: string | null;
+	rateCapturedAt: string | null;
 	paymentStatus: string;
 	fulfilmentStatus: string;
 	reference: string | null;
@@ -41,8 +50,21 @@ const FULFILMENT_LABEL: Record<string, string> = {
 	revoked: "Access revoked",
 };
 
-const ron = (v: number) =>
-	`${Number(v || 0).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+function money(value: number, currency: string) {
+	const code = String(currency || "RON").toUpperCase();
+	try {
+		return new Intl.NumberFormat("en-GB", {
+			style: "currency", currency: code, minimumFractionDigits: 2, maximumFractionDigits: 2,
+		}).format(Number(value) || 0);
+	} catch {
+		return `${(Number(value) || 0).toFixed(2)} ${code}`;
+	}
+}
+
+function cardLabel(type: string | null, lastFour: string | null) {
+	const brand = type ? type.charAt(0).toUpperCase() + type.slice(1) : "Card";
+	return `${brand} ${lastFour ? `•••• ${lastFour}` : "not recorded"}`;
+}
 
 export default function SubscriptionPayments({ className }: { className?: string }) {
 	const [payments, setPayments] = useState<Payment[]>([]);
@@ -74,6 +96,23 @@ export default function SubscriptionPayments({ className }: { className?: string
 		};
 	}, [nonce]);
 
+	const summary = useMemo(() => {
+		const paid = payments.filter((payment) => payment.paymentStatus === "paid");
+		const totals = new Map<string, number>();
+		let settledRon = 0;
+		let equivalentRon = 0;
+		for (const payment of paid) {
+			const code = String(payment.originalCurrency || payment.currency || "RON").toUpperCase();
+			const amount = Number(payment.originalAmount ?? payment.amountRon) || 0;
+			totals.set(code, (totals.get(code) ?? 0) + amount);
+			settledRon += Number(payment.amountRon) || 0;
+			equivalentRon += payment.originalAmount && payment.exchangeRate
+				? payment.originalAmount / payment.exchangeRate
+				: Number(payment.amountRon) || 0;
+		}
+		return { settledRon, equivalentRon, totals: [...totals.entries()] };
+	}, [payments]);
+
 	return (
 		<div className={className}>
 			<div className="card billing-card">
@@ -97,6 +136,23 @@ export default function SubscriptionPayments({ className }: { className?: string
 				<p className="billing-muted">
 					These are simulated subscription payment records; no money is charged by a payment provider.
 				</p>
+
+				{payments.length > 0 && (
+					<div className="billing-summary" aria-label="Payment totals">
+						<div>
+							<span>Total settled</span>
+							<strong>{money(summary.settledRon, "RON")}</strong>
+						</div>
+						<div>
+							<span>Total paid</span>
+							<strong>{summary.totals.length ? summary.totals.map(([code, value]) => money(value, code)).join(" · ") : money(0, "RON")}</strong>
+						</div>
+						{summary.totals.some(([code]) => code !== "RON") && (
+							<small>RON equivalent at the rates recorded with each payment: {money(summary.equivalentRon, "RON")}</small>
+						)}
+					</div>
+				)}
+
 				{!error && payments.length === 0 && !loading && (
 					<p className="billing-muted">
 						No subscription payments yet. Your first paid plan will appear here.
@@ -109,38 +165,55 @@ export default function SubscriptionPayments({ className }: { className?: string
 							<tr>
 								<th scope="col">Date</th>
 								<th scope="col">Plan</th>
+								<th scope="col">Card used</th>
 								<th scope="col">Paid</th>
 								<th scope="col">Payment</th>
 								<th scope="col">Access</th>
 							</tr>
 						</thead>
 						<tbody>
-							{payments.map((p) => (
-								<tr key={p.id}>
-									<td>{new Date(p.createdAt).toLocaleDateString()}</td>
-									<td>
-										{p.tier.charAt(0).toUpperCase() + p.tier.slice(1)}
-										<em className="billing-cell-sub">
-											{p.billingCycle === "annual" ? "annual" : "monthly"}
-											{p.cardLastFour ? ` · •••• ${p.cardLastFour}` : ""}
-										</em>
-									</td>
-									<td>
-										{ron(p.amountRon)} {p.currency}
-									</td>
-									<td>
-										<span className={`billing-status ${PAYMENT_TONE[p.paymentStatus] ?? "pay-muted"}`}>
-											{p.paymentStatus}
-										</span>
-									</td>
-									<td>
-										<span className="billing-status pay-ok">
-											<CreditCard size={12} />
-											{FULFILMENT_LABEL[p.fulfilmentStatus] ?? p.fulfilmentStatus}
-										</span>
-									</td>
-								</tr>
-							))}
+							{payments.map((p) => {
+								const original = p.originalAmount != null && p.originalCurrency;
+								return (
+									<tr key={p.id}>
+										<td>{new Date(p.createdAt).toLocaleDateString()}</td>
+										<td>
+											{p.tier.charAt(0).toUpperCase() + p.tier.slice(1)}
+											<em className="billing-cell-sub">{p.billingCycle === "annual" ? "annual" : "monthly"}</em>
+										</td>
+										<td>
+											<CreditCard size={13} /> {cardLabel(p.cardType, p.cardLastFour)}
+										</td>
+										<td>
+											{original ? (
+												<>
+													<strong>{money(p.originalAmount!, p.originalCurrency!)}</strong>
+													<em className="billing-cell-sub">
+														≈ {money(p.originalAmount! / (p.exchangeRate || 1), "RON")} at 1 RON = {(p.exchangeRate || 1).toFixed(4)} {p.originalCurrency}
+														{p.conversionFeePercent ? ` · ${p.conversionFeePercent}% conversion` : ""}
+													</em>
+												</>
+											) : (
+												<>
+													{money(p.amountRon, p.currency || "RON")}
+													<em className="billing-cell-sub">Original currency was not recorded.</em>
+												</>
+											)}
+										</td>
+										<td>
+											<span className={`billing-status ${PAYMENT_TONE[p.paymentStatus] ?? "pay-muted"}`}>
+												{p.paymentStatus}
+											</span>
+										</td>
+										<td>
+											<span className="billing-status pay-ok">
+												<CreditCard size={12} />
+												{FULFILMENT_LABEL[p.fulfilmentStatus] ?? p.fulfilmentStatus}
+											</span>
+										</td>
+									</tr>
+								);
+							})}
 						</tbody>
 					</table>
 				)}

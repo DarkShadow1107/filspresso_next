@@ -761,6 +761,7 @@ export default React.memo(function PaymentPageContent() {
 								cardId: checkoutCardId,
 								cardLastFour: selectedCardLastFour || null,
 								cardType: normalizedCardType,
+								currencyCode: selectedCurrency,
 							}),
 						});
 
