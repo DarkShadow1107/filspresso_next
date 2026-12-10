@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import type { HostedAgentWorkspace } from "@/lib/playgroundHostedAgent";
-import { createProjectArtifact, inertSourcePreview, projectChanges, validateProject, type ProjectFile } from "@/lib/playgroundProject";
+import { createProjectArtifact, inertSourcePreview, projectChanges, validateProject, PROJECT_LIMITS, type ProjectFile } from "@/lib/playgroundProject";
 
 /** Key by sandbox id. Local observations/downloads only; never source persistence on server. */
 export default function PlaygroundProjectPanel({ workspace, busy, readOnly = false }: { workspace: HostedAgentWorkspace; busy: boolean; readOnly?: boolean }) {
@@ -33,11 +33,11 @@ export default function PlaygroundProjectPanel({ workspace, busy, readOnly = fal
 	const stage = async (selected: FileList | null) => {
 		if (!selected || busy || working || readOnly) return; setWorking(true); setReviewed(false); setError("");
 		try {
-			if (selected.length > 256) throw new Error("Select at most 256 files.");
+			if (selected.length > PROJECT_LIMITS.files) throw new Error("Select at most 1,000 files.");
 			let total = 0; const pending: ProjectFile[] = [];
 			for (const file of Array.from(selected)) {
 				total += file.size;
-				if (file.size > 262144 || total > 8388608 || /^(?:\.env(?:\.|$)|credentials\.json$|id_rsa$|id_ed25519$)|\.(?:pem|key|pfx|p12)$/i.test(file.name)) throw new Error("File selection exceeds limits or includes a credential file.");
+				if (file.size > PROJECT_LIMITS.fileBytes || total > PROJECT_LIMITS.totalBytes || /^(?:\.env(?:\.|$)|credentials\.json$|id_rsa$|id_ed25519$)|\.(?:pem|key|pfx|p12)$/i.test(file.name)) throw new Error("File selection exceeds limits or includes a credential file.");
                 pending.push({ path: file.webkitRelativePath || file.name, text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer()) });
 			}
 			const valid = validateProject(pending); if (live.current) setImports(valid);
@@ -55,7 +55,7 @@ export default function PlaygroundProjectPanel({ workspace, busy, readOnly = fal
 		<h2>Connected project · explorer, checkpoints and artifacts</h2>
 		{!readOnly && <label>Select local UTF-8 project files · not uploaded yet<input type="file" multiple disabled={busy || working} onChange={event => { void stage(event.target.files); event.target.value = ""; }} /></label>}
 		{!readOnly && imports[0] && <section key={imports[0].path}><h3>Review next import · {imports.length} remaining</h3><p>Replace /workspace/{imports[0].path}. This is a real file write, not a clarification answer.</p><pre>{imports[0].text}</pre><label><input type="checkbox" disabled={busy || working} checked={reviewed} onChange={event => setReviewed(event.target.checked)} />I reviewed this exact path and contents.</label><button type="button" disabled={busy || working || !reviewed} onClick={() => void uploadOne()}>Approve this file upload once</button><button type="button" disabled={working} onClick={() => { setImports([]); setReviewed(false); }}>Cancel remaining imports</button></section>}
-		<p>Inspect the agent’s actual sandbox after it finishes. First inspection becomes the local comparison baseline. Refresh includes command-created files, not just agent write calls. Limits: 256 UTF-8 files, 256 KiB/file, 8 MiB total. Concurrent edits from another client are not an atomic snapshot.</p>
+		<p>Inspect the agent’s actual sandbox after it finishes. First inspection becomes the local comparison baseline. Refresh includes workspace-created files, not just agent write calls. Limits: 1,000 UTF-8 files, 256 KiB/file, 30 MiB total. Concurrent edits from another client are not an atomic snapshot.</p>
 		<button type="button" disabled={busy || working} onClick={() => void capture()}>Inspect project files</button>
 		<button type="button" disabled={busy || working || baseline === null} onClick={() => { setBaseline(files); setError(""); }}>Use current observation as baseline</button>
 		<button type="button" disabled={busy || working || baseline === null} onClick={() => void download()}>Download bounded project + SHA-256 manifest</button>

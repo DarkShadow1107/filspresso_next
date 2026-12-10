@@ -25,5 +25,6 @@
   "audio": { "source": "volume-2-icon.tsx" },
   "video": { "source": "player-icon.tsx" },
   "account": { "source": "user-check-icon.tsx" },
+  "notices": { "source": "bell-icon.tsx" },
   "help": { "source": "playground-glyph-icon.tsx", "props": { "glyph": "help" } }
 }

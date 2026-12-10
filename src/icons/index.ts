@@ -33,6 +33,7 @@ import BananaIcon from "./banana-icon";
 import BatteryIcon from "./battery-icon";
 import BatteryChargingIcon from "./battery-charging-icon";
 import BatteryPauseIcon from "./battery-pause-icon";
+import BellIcon from "./bell-icon";
 import BellOffIcon from "./bell-off-icon";
 import BluetoothConnectedIcon from "./bluetooth-connected-icon";
 import BookIcon from "./book-icon";
@@ -409,6 +410,11 @@ const ICON_LIST: IconType[] = [
 		name: "battery-pause-icon",
 		icon: BatteryPauseIcon,
 		keywords: ["battery", "pause", "hold", "wait"],
+	},
+	{
+		name: "bell-icon",
+		icon: BellIcon,
+		keywords: ["bell", "notification", "notice", "announcement", "alert"],
 	},
 	{
 		name: "bell-off-icon",
@@ -1387,6 +1393,7 @@ export {
 	BatteryIcon,
 	BatteryChargingIcon,
 	BatteryPauseIcon,
+	BellIcon,
 	BellOffIcon,
 	BluetoothConnectedIcon,
 	BookIcon,

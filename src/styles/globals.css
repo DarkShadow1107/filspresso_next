@@ -2463,7 +2463,8 @@ body.recommender-open {
 	line-height: 1.4;
 	min-height: unset;
 	height: calc(1.4em + 20px);
-	overflow: hidden;
+	max-height: calc(1.4em * 7 + 20px);
+	overflow-y: auto;
 }
 .chat-input-row .camera-btn {
 	background: none;
@@ -3719,6 +3720,33 @@ body.capsules-popup-open > *:not(.capsules-popup-backdrop) {
 }
 
 .usage-fill.tanka,
+/* Kafelot chat refinement: quieter bubbles, stable spacing and a pinned composer. */
+.recommender-window .chat-messages { gap: 12px; padding: 10px 6px 14px; scroll-behavior: smooth; }
+.recommender-window .chat-message { gap: 9px; }
+.recommender-window .chat-bubble { max-width: min(88%, 760px); padding: 10px 12px; border-radius: 10px; line-height: 1.62; overflow-wrap: anywhere; }
+.recommender-window .chat-message.user .chat-bubble { background: rgba(228, 179, 138, 0.14); border: 1px solid rgba(228, 179, 138, 0.18); }
+.recommender-window .chat-message.assistant .chat-bubble { background: rgba(255, 255, 255, 0.035); border: 1px solid rgba(255, 255, 255, 0.06); }
+.recommender-window .chat-avatar { flex: 0 0 auto; }
+.recommender-window .chat-model-used { opacity: 0.78; font-size: 0.72rem; }
+.recommender-window .chat-input-area { position: sticky; bottom: 0; z-index: 2; padding: 10px 2px 2px; background: linear-gradient(180deg, transparent, rgba(20, 18, 19, 0.96) 24%); }
+.recommender-window .chat-input-row textarea { border-radius: 8px; padding: 10px 12px; }
+.recommender-window .chat-input-row .send-btn { border-radius: 8px; }
+.recommender-window .chat-image-preview { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.recommender-window .chat-image-preview img { max-width: 120px; }
+.chat-image-item { position: relative; }
+.chat-image-thumb { max-height: 80px; border-radius: 6px; object-fit: contain; }
+.stop-square { display: inline-block; width: 14px; height: 14px; border-radius: 2px; background: currentColor; }
+.chat-vision-hint { margin-top: 0.35rem; font-size: 0.76rem; color: rgba(250, 204, 144, 0.62); }
+.chat-media-lightbox-dialog:focus-visible { outline: 2px solid var(--accent-gold, #f5c842); outline-offset: 3px; }
+@media (max-width: 640px) {
+	.recommender-window .chat-bubble { max-width: 92%; }
+	.recommender-window .chat-input-area { padding-bottom: max(2px, env(safe-area-inset-bottom)); }
+}
+@media (prefers-reduced-motion: reduce) {
+	.recommender-window .chat-messages { scroll-behavior: auto; }
+	.chat-bubble.typing span { animation: none; }
+}
+
 .usage-fill.kafelot {
 	background: linear-gradient(90deg, #4caf50, #8bc34a);
 }

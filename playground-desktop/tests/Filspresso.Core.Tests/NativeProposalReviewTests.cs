@@ -61,6 +61,8 @@ public sealed class NativeProposalReviewTests
         Assert.Contains("No workspace is connected", request.Turn.SystemPrompt!);
         Assert.Throws<ArgumentException>(() => ProposalReviewProtocol.Request(Model, AgentMode.Chat, "No tool mode."));
         Assert.Throws<ArgumentException>(() => ProposalReviewProtocol.Request(Model, AgentMode.Plan, new string('x', 8001)));
+        Assert.True(ProposalReviewProtocol.IsTextModel(Model));
+        Assert.Throws<ArgumentException>(() => ProposalReviewProtocol.Request("lfm2_5_230m_q4_k_m", AgentMode.Plan, "Retired model."));
         Assert.Throws<ArgumentException>(() => ProposalReviewProtocol.Request("lfm2_5_audio_1_5b_q4_0", AgentMode.Plan, "Media is not native text."));
         Assert.Throws<NotSupportedException>(() => ((IList<ToolDefinition>)request.Tools).Clear());
     }

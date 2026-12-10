@@ -24,6 +24,8 @@ export function researchExcerpt(text: string, query: string, limit = 2200): stri
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+const FILE_LIST_PAGE_SIZE = 40;
+const FILE_READ_CHUNK_SIZE = 12_000;
 type ActionRow = { action_id: string; account_id: string | number; model_run_id: string; execution_run_id: string; session_uuid: string | null;
 	scope: "desktop" | "playground"; model_key: string; sandbox_id: string; tool_call_id: string; tool_name: string; arguments_sha256: string;
 	mode: "plan" | "build"; effect: "read_only" | "mutation" | "execution"; status: string; expires_at: Date | string };
@@ -115,6 +117,11 @@ export class PlaygroundAgentActionsService implements OnModuleInit, OnModuleDest
 		}
 		this.record(row, "tool.approval", { approved: true, authority: row.effect === "read_only" && !["web_search", "research_web", "fetch_page"].includes(row.tool_name) ? "plan_build_read_policy" : "authenticated_client_decision" });
 		let dispatched = false;
+		const arg = (key: string) => {
+			const value = proposal.args[key];
+			if (typeof value !== "string") throw new Error("Invalid executable argument.");
+			return value;
+		};
 		try {
 			signal?.throwIfAborted();
 			dispatched = true; const started = performance.now();
@@ -130,18 +137,19 @@ export class PlaygroundAgentActionsService implements OnModuleInit, OnModuleDest
 				try {
 					if (!this.web) throw new Error("Public web tools are unavailable.");
 					if (proposal.call.name === "web_search") {
-						const results = sanitizeSearchResults(await this.web.search(proposal.args.query, 5));
+						const results = sanitizeSearchResults(await this.web.search(arg("query"), 5));
 						result = { stdout: JSON.stringify({ results }), stderr: "", exitCode: 0, timedOut: false };
 					} else if (proposal.call.name === "research_web") {
-						const results = sanitizeSearchResults(await this.web.search(proposal.args.query, 5));
+						const query = arg("query");
+						const results = sanitizeSearchResults(await this.web.search(query, 5));
 						const pages = await Promise.all(results.slice(0, 3).map(async item => {
 							signal?.throwIfAborted();
 							try {
 								const page = await this.web!.fetchPage(item.url, 12_000, signal);
-								let text = researchExcerpt(page.text, proposal.args.query), ranking = "lexical";
+								let text = researchExcerpt(page.text, query), ranking = "lexical";
 								try {
 									if (typeof this.web!.rankResearchPassages === "function") {
-										const ranked = await this.web!.rankResearchPassages(proposal.args.query, page.text, signal);
+										const ranked = await this.web!.rankResearchPassages(query, page.text, signal);
 										if (ranked) { text = ranked; ranking = "minilm-cosine"; }
 									}
 								} catch { signal?.throwIfAborted(); /* lexical excerpt is the bounded fallback */ }
@@ -151,7 +159,7 @@ export class PlaygroundAgentActionsService implements OnModuleInit, OnModuleDest
 						}));
 						result = { stdout: JSON.stringify({ results, pages }), stderr: "", exitCode: 0, timedOut: false };
 					} else {
-						const page = await this.web.fetchPage(proposal.args.url, 16_000, signal);
+						const page = await this.web.fetchPage(arg("url"), 16_000, signal);
 						result = { stdout: JSON.stringify(page), stderr: "", exitCode: 0, timedOut: false };
 					}
 				} catch {
@@ -160,23 +168,36 @@ export class PlaygroundAgentActionsService implements OnModuleInit, OnModuleDest
 				}
 			}
 			else if (proposal.call.name === "list_files") {
-				const body = await this.sandboxes.request(account, "GET", `/sandboxes/${row.sandbox_id}/files`, undefined, signal);
-				if (!Array.isArray(body.files) || body.files.length > 1000 || body.files.some(path => typeof path !== "string" || !isAgentWorkspacePath(path))) throw new Error("Invalid workspace listing.");
-				const files = (body.files as string[]).slice(0, 128);
-				result = { stdout: JSON.stringify({ files }), stderr: "", exitCode: 0, timedOut: false, truncated: body.files.length > files.length };
+				const body = await this.sandboxes.request(account, "GET", `/sandboxes/${row.sandbox_id}/files`, undefined, signal, { maxResponseBytes: 6 * 1024 * 1024 });
+				if (!Array.isArray(body.files) || body.files.length > 4000 || body.files.some(path => typeof path !== "string" || !isAgentWorkspacePath(path))) throw new Error("Invalid workspace listing.");
+				const offset = typeof proposal.args.offset === "number" ? proposal.args.offset : 0;
+				const total = body.files.length;
+				const files = (body.files as string[]).slice(offset, offset + FILE_LIST_PAGE_SIZE);
+				const nextOffset = offset + files.length;
+				result = { stdout: JSON.stringify({ files, offset, total, nextOffset: nextOffset < total ? nextOffset : null }), stderr: "", exitCode: 0, timedOut: false };
 			}
 			else if (proposal.call.name === "read_file") {
 				try {
-					const body = await this.sandboxes.request(account, "GET", `/sandboxes/${row.sandbox_id}/file?${new URLSearchParams({ path: proposal.args.path })}`, undefined, signal);
-					if (body.path !== proposal.args.path || typeof body.text !== "string" || Buffer.byteLength(body.text, "utf8") > 262_144) throw new Error("Invalid file read receipt.");
-					result = { stdout: body.text, stderr: "", exitCode: 0, timedOut: false };
+					const path = arg("path");
+					const body = await this.sandboxes.request(account, "GET", `/sandboxes/${row.sandbox_id}/file?${new URLSearchParams({ path })}`, undefined, signal);
+					if (body.path !== path || typeof body.text !== "string" || Buffer.byteLength(body.text, "utf8") > 262_144) throw new Error("Invalid file read receipt.");
+					const offset = typeof proposal.args.offset === "number" ? proposal.args.offset : 0;
+					if (offset > body.text.length) throw new Error("Invalid file read offset.");
+					let end = Math.min(offset + FILE_READ_CHUNK_SIZE, body.text.length);
+					if (end < body.text.length && /[\uD800-\uDBFF]/.test(body.text[end - 1] ?? "")) end--;
+					const text = body.text.slice(offset, end);
+					const continuation = end < body.text.length
+						? `\n\n[Read characters ${offset}-${end} of ${body.text.length}. Call read_file with ${JSON.stringify({ path, offset: end })} to continue.]`
+						: "";
+					result = { stdout: text + continuation, stderr: "", exitCode: 0, timedOut: false };
 				} catch (error) {
 					if (!(error instanceof HttpException) || error.getStatus() !== 400) throw error;
 					result = { stdout: "", stderr: "Read refused: file is missing, binary, too large or not a regular workspace file.", exitCode: 1, timedOut: false };
 				}
 			} else if (proposal.call.name === "write_file") {
-				const body = await this.sandboxes.request(account, "PUT", `/sandboxes/${row.sandbox_id}/file`, { path: proposal.args.path, text: proposal.args.text }, signal);
-				if (body.path !== proposal.args.path || body.bytes !== Buffer.byteLength(proposal.args.text, "utf8")) throw new Error("Invalid file write receipt.");
+				const path = arg("path"), text = arg("text");
+				const body = await this.sandboxes.request(account, "PUT", `/sandboxes/${row.sandbox_id}/file`, { path, text }, signal);
+				if (body.path !== path || body.bytes !== Buffer.byteLength(text, "utf8")) throw new Error("Invalid file write receipt.");
 				result = { stdout: "Workspace file saved.", stderr: "", exitCode: 0, timedOut: false };
 			} else if (proposal.call.name === "list_documents") {
 				if (!this.documents) throw new Error("Account documents are unavailable.");
@@ -184,14 +205,15 @@ export class PlaygroundAgentActionsService implements OnModuleInit, OnModuleDest
 				result = { stdout: JSON.stringify({ documents: listing.documents }), stderr: "", exitCode: 0, timedOut: false };
 			} else if (proposal.call.name === "read_document") {
 				if (!this.documents) throw new Error("Account documents are unavailable.");
-				const document = await this.documents.get(account, proposal.args.id);
-				if (typeof document.content !== "string" || typeof document.id !== "string" || document.id !== proposal.args.id) throw new Error("Invalid account document receipt.");
+				const id = arg("id");
+				const document = await this.documents.get(account, id);
+				if (typeof document.content !== "string" || typeof document.id !== "string" || document.id !== id) throw new Error("Invalid account document receipt.");
 				const output = document.content.slice(0, 15_000);
 				result = { stdout: output, stderr: "", exitCode: 0, timedOut: false, truncated: output.length < document.content.length };
 			} else if (proposal.call.name === "save_document") {
 				if (!this.documents) throw new Error("Account documents are unavailable.");
 				try {
-					const saved = await this.documents.create(account, { name: proposal.args.name, content: proposal.args.content, runId: row.model_run_id });
+					const saved = await this.documents.create(account, { name: arg("name"), content: arg("content"), runId: row.model_run_id });
 					result = { stdout: JSON.stringify({ id: saved.id, name: saved.name, content_bytes: saved.content_bytes }), stderr: "", exitCode: 0, timedOut: false };
 				} catch (error) {
 					if (!(error instanceof InvalidDocumentInputError)) throw error;
@@ -199,7 +221,7 @@ export class PlaygroundAgentActionsService implements OnModuleInit, OnModuleDest
 				}
 			} else {
 				if (!this.documents) throw new Error("Account documents are unavailable.");
-				const deleted = await this.documents.delete(account, proposal.args.id, proposal.args.name);
+				const deleted = await this.documents.delete(account, arg("id"), arg("name"));
 				result = { stdout: deleted ? "Account document deleted." : "No account document with that ID was found.", stderr: deleted ? "" : "Not found.", exitCode: deleted ? 0 : 1, timedOut: false };
 			}
 			signal?.throwIfAborted();

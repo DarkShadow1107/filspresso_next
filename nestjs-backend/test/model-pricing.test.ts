@@ -40,7 +40,9 @@ test("public Playground API pricing exposes explicit long-context rates and hist
 	assert.deepEqual([lfm3?.inputPer1M, lfm3?.outputPer1M, lfm3?.longContextPricing], [15, 60, true]);
 	assert.equal(lfm3!.inputPer1M * response.longContextMultiplier, 30);
 	assert.equal(lfm3!.outputPer1M * response.longContextMultiplier, 120);
-	assert.deepEqual([legacy?.inputPer1M, legacy?.outputPer1M, legacy?.longContextPricing], [0.3, 1.5, false]);
+	assert.equal(legacy, undefined, "a retired model is not in the active catalogue");
+	const retired = prior.find((model) => model.modelKey === "lfm2_5_230m_q4_k_m");
+	assert.deepEqual([retired?.inputPer1M, retired?.outputPer1M], [0.3, 1.5]);
 	assert.ok(prior.some((model) => model.modelKey === "lfm2_5_1_2b_instruct_q4_k_m"));
 });
 
@@ -242,7 +244,8 @@ describe("pricingTable", () => {
 		assert.equal(table.currency, "RON");
 		assert.equal(table.unit, "per_1m_tokens");
 		assert.equal(table.outputMultiplier, null);
-		assert.equal(table.models.length, SPEC.length);
+		assert.equal(table.models.length, SPEC.length - 1);
+		assert.equal(table.models.some((model) => model.modelKey === "lfm2_5_230m_q4_k_m"), false);
 		for (const model of table.models) {
 			assert.equal(model.known, true);
 			assert.ok(model.apiInputPer1M > 0);

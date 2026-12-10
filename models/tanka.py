@@ -23,7 +23,6 @@ from models.residency import ModelResidencyCoordinator, router_model_id
 
 logger = logging.getLogger(__name__)
 
-TEXT_MODEL_230M = "LFM2.5-230M-Q4_K_M.gguf"
 TEXT_MODEL_1_7B = "LFM3-1.7B-Q4_K_M.gguf"
 
 VISION_MODEL_2B = "LFM3-VL-2B-Q4_K_M.gguf"
@@ -33,7 +32,7 @@ AUDIO_MODEL_2B = "LFM3-Audio-2B-Q4_K_M.gguf"
 OMNI_MODEL_2B = "LFM3-Omni-2B-Q4_K_M.gguf"
 
 # Still loaded, but only as the internal coffee_facts retrieval embedder. It is
-# not offered as a chat model: LFM 2.5 230M is the Free plan's chat model.
+# not offered as a chat model.
 TEXT_MODEL_MINILM = "MiniLM-L6-v2.gguf"
 # Embeddings from another GGUF, tokenizer or pooling configuration are not interchangeable.
 # Change this identifier and rebuild the separate index whenever those inputs change.
@@ -100,7 +99,6 @@ def _build_solid_png(size: int, rgb: tuple[int, int, int] = (128, 128, 128)) -> 
     )
 
 TEXT_MODEL_TAGS = {
-    TEXT_MODEL_230M: "LFM 2.5 230M access",
     TEXT_MODEL_1_7B: "LFM 3 1.7B access",
 }
 
@@ -216,7 +214,7 @@ class TankaModel:
         self._health_base_url = self._llama_base_url
 
         self._default_text_model = (
-            os.getenv("LLAMA_CPP_MODEL", TEXT_MODEL_230M) or TEXT_MODEL_230M
+            os.getenv("LLAMA_CPP_MODEL", TEXT_MODEL_1_7B) or TEXT_MODEL_1_7B
         ).strip()
         self._default_vision_model = (
             os.getenv("LLAMA_CPP_VISION_MODEL", VISION_MODEL_2B) or VISION_MODEL_2B
@@ -241,7 +239,6 @@ class TankaModel:
         # retrieval path never triggers a swap.
         chat_base_url = _base_url("LLAMA_CPP_CHAT_BASE_URL", "http://llama-lfm:8080")
         self._model_base_urls = {
-            TEXT_MODEL_230M: chat_base_url,
             TEXT_MODEL_1_7B: chat_base_url,
             VISION_MODEL_2B: chat_base_url,
             AUDIO_MODEL_2B: chat_base_url,
@@ -438,7 +435,7 @@ class TankaModel:
         """Admission key for a model.
 
         This used to be the host:port of the llama.cpp service, which was unique
-        per model when each model had its own container. All nine chat models now
+        per model when each model had its own container. All chat models now
         share one router, so the URL no longer identifies anything: keying on it
         would put every model behind one semaphore and serialise the whole
         lineup. The model filename is the correct key, and
@@ -547,8 +544,8 @@ class TankaModel:
             "temperature": 0.45 if thinking_enabled else 0.65,
             "top_p": 0.9,
             "stream": False,
-            # LFM 2.5 reasons by default, and without this it will spend the whole
-            # token budget thinking and return an empty `content`, which the caller
+            # The chat models may reason by default, and without this one can spend
+            # the whole token budget thinking and return an empty `content`, which the caller
             # would then discard as an error. `reasoning: off` is the per-request
             # switch; `chat_template_kwargs.enable_thinking` does not work here
             # because it leaves the <think> block inline in the content.
@@ -721,31 +718,14 @@ class TankaModel:
 
     async def native_agent_completion(self, model_name: str, messages: list[dict], tools: list[dict], max_tokens: int, temperature: float, thinking_level: str = "off") -> dict:
         """Native OpenAI-shaped tool calls only; no text/XML/code-block interpretation."""
-        from models.playground_agent import AgentError, MAX_BYTES, read_usage
-        # This LFM/llama.cpp parser treats Markdown links beginning with '[' as a
-        # tool-call prefix in auto mode, then rejects the entire answer. After any
-        # web result (search, combined research or a fetched page), explicitly
-        # request the answer without further tool calls. This is a single
-        # generation, not a paid/unsafe retry. It deliberately limits this
-        # particular result follow-up to an answer; the user can request further
-        # tools in a subsequent turn.
-        last_assistant = next((message for message in reversed(messages) if message.get("role") != "tool"), {})
-        search_followup = (model_name == "LFM2.5-230M-Q4_K_M.gguf" and messages and
-                           messages[-1].get("role") == "tool" and last_assistant.get("role") == "assistant" and any(
-                               call.get("function", {}).get("name") in ("web_search", "research_web", "fetch_page")
-                               for call in last_assistant.get("tool_calls", []) if isinstance(call, dict)))
+        from models.playground_agent import MAX_BYTES
         payload = {"model": router_model_id(model_name), "messages": self._with_server_date(messages), "tools": tools,
-                   "tool_choice": "auto" if tools and not search_followup else "none", "parallel_tool_calls": False,
+                   "tool_choice": "auto" if tools else "none", "parallel_tool_calls": False,
                    "max_tokens": max_tokens, "temperature": temperature, "stream": False, "reasoning": "on" if thinking_level != "off" else "off"}
         if thinking_level != "off":
             payload["thinking_budget_tokens"] = thinking_budget(thinking_level, max_tokens)
         base_url = self._resolve_model_base_url(model_name, vision=False)
-        response = await self._agent_json_post(self._llama_chat_url(base_url), payload, 110, MAX_BYTES)
-        if search_followup:
-            choices = response.get("choices")
-            if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict) or not isinstance(choices[0].get("message"), dict) or choices[0]["message"].get("tool_calls"):
-                raise AgentError("The answer-only search follow-up returned an invalid tool call.", 502, "INVALID_AGENT_RESPONSE", read_usage(response.get("usage")))
-        return response
+        return await self._agent_json_post(self._llama_chat_url(base_url), payload, 110, MAX_BYTES)
 
     async def _agent_json_post(self, url: str, payload: dict, read_timeout: float, max_bytes: int) -> dict:
         from models.playground_agent import AgentError, strict_json
@@ -781,7 +761,7 @@ class TankaModel:
         Yield ``(channel, text)`` pairs from llama.cpp's SSE endpoint.
 
         ``channel`` is ``"content"`` for the answer and ``"reasoning"`` for the
-        model's thinking. Both are always yielded because LFM 2.5 emits its
+        model's thinking. Both are always yielded because a chat model may emit
         thinking into ``reasoning_content`` even when ``reasoning`` is ``off``;
         the caller decides whether to show it.
 
@@ -812,8 +792,8 @@ class TankaModel:
             # generation reports no token counts at all, so the Playground could not be
             # billed for work it had already done -- the buffered path had exactly this bug.
             "stream_options": {"include_usage": True},
-            # Without this LFM 2.5 spends the whole budget thinking and emits an
-            # empty content stream; `reasoning: off` is the working per-request
+            # Without this a chat model can spend the whole budget thinking and emit
+            # an empty content stream; `reasoning: off` is the working per-request
             # switch (chat_template_kwargs.enable_thinking does not work here).
             "reasoning": "on" if thinking_enabled else "off",
         }

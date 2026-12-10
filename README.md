@@ -2,7 +2,7 @@
 
 Filspresso Next is a full-stack coffee commerce platform that combines e-commerce, AI assistance, and IoT-ready machine orchestration.
 
-It is built with Next.js (App Router), NestJS, PostgreSQL, Redis, a Python AI service (Flask + Tanka/model stack), and polyglot domain services in Java, Kotlin, Go, and Rust.
+It is built with Next.js (App Router), NestJS, PostgreSQL, Redis, a Python FastAPI AI gateway backed by llama.cpp model services, and polyglot domain services in Java, Go, and Rust.
 
 Playground enhancement status and remaining work: [ENHANCEMENT.md](ENHANCEMENT.md).
 Optional hosted Docker execution setup: [playground-sandbox/README.md](playground-sandbox/README.md).
@@ -19,7 +19,7 @@ This section is a quick ADR-style summary for new contributors.
 
 - Keep NestJS as the orchestration and commerce core (auth, cart, checkout, account, products).
 - Use Java for invoice PDF rendering where mature JVM document tooling gives stable output quality.
-- Use Kotlin for subscription pricing and reconciliation rules where null-safety and concise rule code reduce maintenance risk.
+- Keep subscription pricing and reconciliation in NestJS, where the price table and billing code already live.
 - Use Go for operational event ingestion and lightweight service endpoints where startup speed and memory efficiency matter.
 - Keep PostgreSQL as the primary database because current architecture depends on transaction-heavy commerce flows plus extension-oriented AI/chemistry capabilities.
 
@@ -104,7 +104,6 @@ npm run dev
 - Python AI health: http://localhost:5000/api/health
 - Java Invoice health: http://localhost:8082/api/invoices/health
 - Go Ops health: http://localhost:8083/health
-- Kotlin Subscriptions health: http://localhost:8084/api/subscriptions/health
 - Rust Crypto health: http://localhost:8090/health
 
 ### 5a) Accessing the app over HTTPS
@@ -156,12 +155,11 @@ around `NEXT_UPSTREAM` needing to be a bare `host:port`.
 
 ### Quick verification checklist
 
-- `docker compose ps` shows `postgres`, `redis`, `backend`, `ai`, `invoice_java`, `go_ops`, `kotlin_subscriptions`, `rust_crypto`, and OPA as running
+- `docker compose ps` shows `postgres`, `redis`, `backend`, `ai`, `invoice_java`, `go_ops`, `rust_crypto`, and OPA as running
 - `GET /health` on port 4000 returns status ok
 - `GET /api/health` on port 5000 returns status ok
 - `GET /api/invoices/health` on port 8082 returns status ok
 - `GET /health` on port 8083 returns status ok
-- `GET /api/subscriptions/health` on port 8084 returns status ok
 - Home page loads at port 3000 and can navigate between pages
 
 ### Titan V0.74 security verification (Docker)
@@ -534,7 +532,6 @@ The provider's host must be in `INTERNAL_EGRESS_ALLOWLIST`, like any other outbo
 ### Polyglot service layer
 
 - Java 17 + Spring Boot (invoice and PDF generation)
-- Kotlin 1.9 + Spring Boot (subscription quote and reconciliation engine)
 - Go 1.22 (operations and event ingestion service)
 - Redis 7 (durable shared event list for the Go ops service)
 
@@ -542,25 +539,23 @@ The provider's host must be in `INTERNAL_EGRESS_ALLOWLIST`, like any other outbo
 
 - NestJS owns API gateway/orchestration, auth/account/cart/order orchestration, and transactional stock writes.
 - Java owns invoice PDF rendering only.
-- Kotlin owns subscription quote and reconciliation computations.
+- NestJS owns subscription quote and reconciliation computations.
 - Go owns operational event ingestion and lightweight ops endpoints backed by Redis.
 
 ### AI backend
 
 - Python 3.10+
-- Flask 3 with Flask-CORS
-- sentence-transformers, transformers, faiss-cpu
-- torch + torchvision
-- Molecule pipeline support: rdkit, py3Dmol, chembl-webresource-client, MolScribe dependency set
+- FastAPI, Uvicorn and HTTPX
+- llama.cpp model servers for text, vision, audio and MiniLM embeddings
+- Molecule rendering support: RDKit and py3Dmol
 
 ### Models used in this app
 
 | Model                                     | Family / package      | Where used                              | Purpose                                                          |
 | ----------------------------------------- | --------------------- | --------------------------------------- | ---------------------------------------------------------------- |
-| all-MiniLM-L6-v2                          | sentence-transformers | `models/tanka.py` natural_language mode | Embedding generation for semantic retrieval over `coffee_facts`  |
-| fine_tuned_minilm (optional local path)   | sentence-transformers | `models/fine_tuned_minilm` if present   | Preferred domain-tuned embedding model override                  |
-| CLIP ViT-B/32                             | openai/CLIP           | `models/tanka.py` `describe_image()`    | Image understanding/classification for chat image uploads        |
-| MolScribe (`swin_base_char_aux_200k.pth`) | molscribe             | `models/tanka.py` chemistry mode        | Molecule structure recognition from images and SMILES extraction |
+| MiniLM embedding model | llama.cpp | `models/tanka.py` | Semantic retrieval over `coffee_facts` |
+| LFM text models | llama.cpp | `models/tanka.py` | Text chat and chemistry assistance |
+| LFM vision and audio models | llama.cpp | `models/playground_context.py` | Image and audio understanding |
 
 Model behavior is lazy-loaded at runtime. This keeps startup time lower and only loads models when endpoints actually require them.
 
@@ -577,7 +572,6 @@ The table below captures practical tradeoffs against realistic alternatives cons
 | Concern                    | Chosen stack                           | Alternative considered          | Why chosen in this codebase                                                             | Observed/expected impact                                       |
 | -------------------------- | -------------------------------------- | ------------------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
 | Invoice rendering fidelity | Java 17 + OpenPDF/Spring               | Node PDFKit/Puppeteer templates | JVM PDF layout behavior is stable and deterministic for invoice stamping and typography | Fewer visual regressions in generated PDFs across environments |
-| Business-rule safety       | Kotlin service for subscription engine | NestJS-only rules              | Kotlin null-safety and concise data classes reduce branch-heavy reconciliation bugs     | Lower rule-maintenance risk as plan matrix grows               |
 | Event ingest efficiency    | Go ops service + Redis list            | NestJS worker endpoints        | Go startup and memory profile is favorable while Redis provides shared durable state    | Better horizontal scaling and restart resilience               |
 | AI retrieval storage       | PostgreSQL + pgvector                  | separate vector DB              | Keeps transactional + vector data in one consistency boundary                           | Fewer sync jobs and simpler operational topology               |
 
@@ -800,7 +794,6 @@ Notes:
 | Python AI            | 5000 | AI chat/semantic search/IoT endpoints           | /api/health                  |
 | Java Invoice         | 8082 | PDF invoice generation service                  | /api/invoices/health         |
 | Go Ops               | 8083 | Event ingestion/webhooks/operational processing | /health                      |
-| Kotlin Subscriptions | 8084 | Subscription pricing and reconciliation engine  | /api/subscriptions/health    |
 | Redis                | 6379 | Durable shared event storage for Go ops         | redis-cli ping               |
 | PostgreSQL           | 5432 | Transactional + vector/chemistry data           | pg_isready health check      |
 
@@ -812,7 +805,6 @@ Inside Docker network:
 - backend reaches AI at `http://ai:5000`
 - backend reaches Java invoice at `http://invoice-java:8082`
 - backend reaches Go ops at `http://go-ops:8083`
-- backend reaches Kotlin subscriptions at `http://kotlin-subscriptions:8084`
 - go ops reaches Redis at `redis:6379`
 - AI reaches db at host `postgres`
 
@@ -856,7 +848,6 @@ Outside Docker (host machine):
 | GO_OPS_URL                        | http://go-ops:8083               | Go operational service base URL       |
 | GO_OPS_API_KEY                    | filspresso-ops-key               | Go ops ingest authentication key      |
 | GO_OPS_API_KEY_FILE               | /run/secrets/go_ops_api_key      | Docker secret-file fallback           |
-| KOTLIN_SUBSCRIPTIONS_URL          | http://kotlin-subscriptions:8084 | Kotlin subscription service base URL  |
 | DISABLE_RATE_LIMIT_FOR_DEV        | true or false                    | dev toggle                            |
 | DISABLE_RATE_LIMIT                | true or false                    | explicit global rate-limiter toggle   |
 | REQUEST_TIMEOUT_MS                | 20000                            | API timeout guardrail in milliseconds |
@@ -869,7 +860,7 @@ Outside Docker (host machine):
 
 | Variable         | Typical Value            | Purpose                     |
 | ---------------- | ------------------------ | --------------------------- |
-| PYTHON_AI_PORT   | 5000                     | Flask bind port             |
+| PYTHON_AI_PORT   | 5000                     | Direct-run Uvicorn bind port; Docker uses port 5000 |
 | DB_HOST          | postgres or localhost    | PostgreSQL host             |
 | DB_PORT          | 5432                     | PostgreSQL port             |
 | DB_NAME          | filspresso               | DB name                     |
@@ -917,7 +908,7 @@ Docker is not an optional side note in this project. It is part of how the archi
 
 - backend
     - Built from nestjs-backend/Dockerfile
-    - Depends on healthy postgres, opa, rust_crypto, invoice_java, go_ops, kotlin_subscriptions
+    - Depends on healthy postgres, opa, rust_crypto, invoice_java, go_ops
     - Exposes port 4000
     - Mounts public images volume for admin media workflows
     - Health check via /health
@@ -926,7 +917,7 @@ Docker is not an optional side note in this project. It is part of how the archi
     - Built from Dockerfile.ai
     - Depends on healthy postgres
     - Exposes port 5000
-    - Uses persistent caches for HuggingFace, CLIP, and MolScribe model artifacts
+    - Calls separate llama.cpp services for inference and embeddings
     - Health check via /api/health
 
 - invoice_java
@@ -941,11 +932,6 @@ Docker is not an optional side note in this project. It is part of how the archi
     - Handles event ingestion and operational telemetry forwarding
     - Health check via /health
 
-- kotlin_subscriptions
-    - Built from kotlin-subscription-service/Dockerfile
-    - Exposes port 8084
-    - Handles pricing quotes and subscription reconciliation rules
-    - Health check via /api/subscriptions/health
 
 - redis
     - Uses redis:7.4-alpine image
@@ -960,9 +946,7 @@ Docker is not an optional side note in this project. It is part of how the archi
 ### Important volumes
 
 - postgres_data: persists relational data
-- hf_cache: transformer model cache
-- clip_cache: CLIP model cache
-- molscribe_model: molecule model assets
+- Model files are mounted into the llama.cpp services from `models/model`.
 
 ### Typical Docker commands
 
@@ -1112,14 +1096,13 @@ NestJS now orchestrates these domains and enforces auth, validation, and respons
 
 ### Service profile
 
-Flask app that exposes semantic Q and A, multimodal chat, and IoT command lifecycle helpers.
+FastAPI gateway that exposes semantic Q and A, multimodal chat, molecule rendering, and IoT command lifecycle helpers.
 
 ### Runtime model loading behavior
 
-- Natural language mode loads MiniLM embeddings model (`all-MiniLM-L6-v2` or local fine-tuned variant if available).
-- Image input path loads CLIP ViT-B/32 to score semantic image labels.
-- Chemistry mode with image loads MolScribe (`models/model/swin_base_char_aux_200k.pth`) to extract molecule SMILES.
-- Models are loaded lazily (first-use load), then reused in memory.
+- MiniLM embeddings are served by a dedicated llama.cpp service for semantic retrieval.
+- Text, vision and audio inference use the llama.cpp router and residency coordinator.
+- Generation concurrency is bounded; molecule rendering runs off the event loop.
 
 ### Core endpoint behavior
 
@@ -1131,7 +1114,7 @@ Flask app that exposes semantic Q and A, multimodal chat, and IoT command lifecy
 - POST /api/chat
     - Accepts JSON or multipart
     - Supports modes: natural_language and chemistry
-    - Optional image path runs CLIP or MolScribe-related handling
+    - Optional image input uses the configured vision model
 
 - GET /api/health
     - Basic service health payload
@@ -1141,9 +1124,9 @@ Flask app that exposes semantic Q and A, multimodal chat, and IoT command lifecy
 | Mode             | Input        | Primary behavior                         |
 | ---------------- | ------------ | ---------------------------------------- |
 | natural_language | text         | semantic retrieval + contextual response |
-| natural_language | image + text | CLIP-style image description path        |
-| chemistry        | image + text | molecule extraction/recognition path     |
-| chemistry        | text only    | prompts for molecule image upload        |
+| natural_language | image + text | vision-model image description           |
+| chemistry        | image + text | vision-model assistance                  |
+| chemistry        | text only    | chemistry text assistance                |
 
 ---
 
@@ -1167,7 +1150,7 @@ Flask app that exposes semantic Q and A, multimodal chat, and IoT command lifecy
 - Cart operations
 - Order creation and history
 - Favorites
-- Subscription lifecycle/state endpoints (pricing and quote logic delegated to Kotlin)
+- Subscription lifecycle/state endpoints (pricing and quote logic in NestJS)
 - Weather and repairs
 - Admin operations
 - Prompt/quota flow with kafelot route group
@@ -1846,7 +1829,6 @@ The platform architecture follows a layered trust and control model:
 
 - NestJS orchestration service
 - Java invoice rendering service
-- Kotlin subscription quote/reconciliation service
 - Go operational ingestion service
 - Python AI service plus model runtime integrations
 
@@ -1870,7 +1852,6 @@ Polyglot domain services:
 
 - Go Ops (`go-ops-service`): operational event ingestion/stats with assertion and optional mTLS support
 - Java Invoice (`java-invoice-service`): PDF rendering pipeline with deterministic formatting
-- Kotlin Subscriptions (`kotlin-subscription-service`): pricing quote and reconciliation rules
 - Rust Crypto (`rust-crypto-service`): commitment and verification endpoints with optional strict assertion verification
 - Rust WASM (`rust-wasm`): deterministic client commitment and witness preprocessing helpers
 
@@ -2305,7 +2286,6 @@ Filspresso keeps a NestJS-first architecture and adds other languages only for n
 | Technology            | Where it is used                                       | Why it was chosen                                                             | Why not keep it in Node only                                                                  |
 | --------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | Java 17 + Spring Boot | `java-invoice-service` (`/api/invoices/render`)        | Strong PDF ecosystem, reliable document rendering, predictable layout control | PDF generation quality and long-term maintainability are better with mature JVM PDF libraries |
-| Kotlin + Spring Boot  | `kotlin-subscription-service` (`/api/subscriptions/*`) | Null-safety and concise business-rule code for pricing/reconciliation         | Subscription rules grow quickly; Kotlin reduces boilerplate and runtime null bugs             |
 | Go 1.22               | `go-ops-service` (`/events/ingest`, `/health`)         | Fast startup, low memory use, simple concurrency model for ops/event traffic  | Operational/event paths benefit from lightweight services without Node event-loop coupling    |
 | Redis 7               | shared service used by `go-ops-service`                | Durable shared event history across deploys and multi-instance Go ops traffic | In-memory slices are fast but lose history on restart and split state per instance            |
 
@@ -2582,7 +2562,6 @@ Primary documentation entrypoints:
 | AI service            | Python       | `ai`                               | 5000         | AI and model-assisted workflows                |
 | Ops ingest            | Go           | `go_ops`                           | 8083         | Event ingestion and bounded ops history        |
 | Invoice service       | Java         | `invoice_java`                     | 8082         | PDF invoice rendering                          |
-| Subscriptions service | Kotlin       | `kotlin_subscriptions`             | 8084         | Pricing quote and reconcile logic              |
 | Crypto service        | Rust         | `rust_crypto`                      | 8090         | Commit/verify cryptographic endpoints          |
 | Policy engine         | OPA          | `opa`                              | 8181         | Authorization policy decision plane            |
 | Database              | PostgreSQL   | `postgres`                         | 5432         | Primary transactional and ledger data          |
@@ -2617,12 +2596,6 @@ Invoice service endpoints:
 
 - `/api/invoices/health`
 - `/api/invoices/render`
-
-Kotlin subscriptions endpoints:
-
-- `/api/subscriptions/health`
-- `/api/subscriptions/quote`
-- `/api/subscriptions/reconcile`
 
 ### 28.4 Security Control Snapshot (Implemented vs Rollout)
 

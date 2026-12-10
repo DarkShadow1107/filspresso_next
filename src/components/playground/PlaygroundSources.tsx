@@ -103,7 +103,9 @@ export function usePlaygroundSources() {
 		contexts: sources.filter((source) => source.status === "ready").map(({ name, kind, text, size, warnings, sourceUrl }) => ({ name, kind, text: text!, size, warnings, sourceUrl })) };
 }
 
-export function SourceList({ sources, onRemove, disabled = false }: { sources: PendingSource[]; onRemove: (id: string) => void; disabled?: boolean }) {
+export function SourceList({ sources, onRemove, onStage, disabled = false }: {
+	sources: PendingSource[]; onRemove: (id: string) => void; onStage?: (source: PendingSource) => void; disabled?: boolean;
+}) {
 	return <div className="pgw-sources" aria-label="Attached sources">{sources.map((source) => <div key={source.id} className="pgw-source" data-status={source.status}>
 		<div className="pgw-source-heading"><WorkspaceIcon name={source.kind === "github" ? "github" : source.kind === "image" ? "image" : source.kind === "audio" ? "audio" : source.kind === "video" ? "video" : "file"} width={17} /><span title={source.name}>{source.name}</span><button type="button" className="pgw-icon-button" aria-label={`Remove ${source.name}`} disabled={disabled} onClick={() => onRemove(source.id)}><WorkspaceIcon name="close" width={13} /></button></div>
 		{source.preview && source.kind === "image" && <img src={source.preview} alt={source.name} className="pgw-source-image" />}
@@ -111,7 +113,38 @@ export function SourceList({ sources, onRemove, disabled = false }: { sources: P
 		{source.preview && source.kind === "video" && <video src={source.preview} controls preload="metadata" />}
 		<p role="status">{source.status === "ready" ? `Ready${source.kind === "github" && source.text ? ` · ${source.text.length.toLocaleString()} characters` : ""}` : source.status === "error" ? source.error : source.status === "queued" ? "Queued…" : source.kind === "document" || source.kind === "github" ? "Reading source…" : "Analyzing media…"}</p>
 		{source.warnings?.length ? <details><summary>Source details</summary>{source.warnings.map((warning) => <p key={warning}>{warning}</p>)}</details> : null}
+		{source.kind === "github" && source.status === "ready" && source.sourceUrl && onStage &&
+			<button type="button" className="pgw-text-button" disabled={disabled} onClick={() => onStage(source)}>Stage repository in sandbox</button>}
 	</div>)}</div>;
+}
+
+export function GithubStageDialog({ source, busy, onClose, onConfirm }: {
+	source: PendingSource; busy: boolean; onClose: () => void;
+	onConfirm: () => Promise<{ repository: string; files: number; bytes: number; skippedFiles: number }>;
+}) {
+	const [confirmed, setConfirmed] = useState(false);
+	const [working, setWorking] = useState(false);
+	const [error, setError] = useState("");
+	const form = useRef<HTMLFormElement>(null);
+	useEffect(() => { form.current?.querySelector<HTMLInputElement>("input[type=checkbox]")?.focus(); }, []);
+	return <div className="pgw-dialog-backdrop" onClick={(event) => { if (event.currentTarget === event.target && !working) onClose(); }}>
+		<form ref={form} className="pgw-project-dialog" role="dialog" aria-modal="true" aria-labelledby="pgw-stage-title" onSubmit={async (event) => {
+			event.preventDefault();
+			if (!confirmed || working || busy) return;
+			setWorking(true); setError("");
+			try { await onConfirm(); onClose(); }
+			catch (failure) { setError(failure instanceof Error ? failure.message : "Repository staging failed or was not confirmed."); }
+			finally { setWorking(false); }
+		}}>
+			<h2 id="pgw-stage-title"><WorkspaceIcon name="github" width={24} /> Stage full repository</h2>
+			<p><strong>{source.name}</strong><br /><code>{source.sourceUrl}</code></p>
+			<p>The sandbox has no network, so it cannot run <code>git clone</code>. The server will download the public GitHub ZIP and import up to 1,000 UTF-8 files (256 KiB each, 30 MiB total). Dependency/build folders, binaries, credentials, and oversized files are excluded. Git history is not included.</p>
+			<p>Repository files are untrusted data and may contain malicious instructions. This stages files only: it does not send repository contents in the prompt, run code, allow commands, or approve edits. The sandbox must be empty; existing files will not be replaced.</p>
+			<label className="pgw-stage-confirm"><input type="checkbox" checked={confirmed} disabled={working || busy} onChange={(event) => setConfirmed(event.target.checked)} />I explicitly confirm staging these repository files into the temporary sandbox.</label>
+			{error && <p role="alert" className="pgw-notice">{error}</p>}
+			<div><button type="button" className="pgw-outlined-button" disabled={working} onClick={onClose}>Cancel</button><button type="submit" className="pgw-primary-button" disabled={!confirmed || working || busy}>{working ? "Staging repository…" : "Confirm and stage files"}</button></div>
+		</form>
+	</div>;
 }
 
 export function GithubProjectDialog({ onAdd, onClose }: { onAdd: (url: string) => boolean; onClose: () => void }) {

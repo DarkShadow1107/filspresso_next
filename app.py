@@ -149,7 +149,7 @@ AI_SERVICE_KEY_HEADER = "x-ai-service-key"
 # a deny-list of what might: a new inference route added later must opt in by being listed,
 # not opt out by being forgotten.
 AI_PROTECTED_PATHS = frozenset({"/api/chat", "/api/chat/stream", "/api/warmup",
-                              "/api/playground/context/file", "/api/playground/context/github", "/api/playground/agent/turn",
+                               "/api/playground/context/file", "/api/playground/context/github", "/api/playground/context/github/project", "/api/playground/agent/turn",
                               "/api/internal/research/rank", "/api/internal/playground/compact"})
 
 if not AI_SERVICE_KEY:
@@ -386,7 +386,6 @@ from models.tanka import (  # noqa: E402  (kept next to the other model imports)
     OMNI_MODEL_2B,
     OMNI_MODEL_TAGS,
     TEXT_MODEL_1_7B,
-    TEXT_MODEL_230M,
     TEXT_MODEL_MINILM,
     TEXT_MODEL_TAGS,
     VISION_MODEL_2B,
@@ -578,7 +577,7 @@ async def _warmup_text_model():
     pre-load can never interrupt a user request. MiniLM needs no warmup at all: it
     lives on its own always-resident server.
     """
-    fast_model = os.getenv("AI_FAST_MODEL", TEXT_MODEL_230M).strip() or TEXT_MODEL_230M
+    fast_model = os.getenv("AI_FAST_MODEL", TEXT_MODEL_1_7B).strip() or TEXT_MODEL_1_7B
     state = await tanka.residency.request_load(fast_model)
     if state.get("status") == "loaded":
         logger.info("Startup warmup: %s already resident", fast_model)
@@ -1774,6 +1773,21 @@ async def playground_github_context(request: Request):
         return json_response({"message": "The GitHub project could not be fetched right now."}, 503)
 
 
+@app.post("/api/playground/context/github/project")
+async def playground_github_project(request: Request):
+    data = await read_json(request)
+    url = data.get("url")
+    if not isinstance(url, str) or len(url) > 300:
+        return json_response({"message": "Enter a public GitHub repository URL."}, 400)
+    try:
+        return json_response(await playground_context.prepare_github_project(url))
+    except playground_context.ContextError as error:
+        return json_response({"message": str(error)}, error.status)
+    except Exception as error:
+        logger.warning("GitHub project staging failed: %s", type(error).__name__)
+        return json_response({"message": "The GitHub project could not be staged right now."}, 503)
+
+
 @app.post("/api/playground/agent/turn")
 async def playground_agent_turn(request: Request):
     # Unlike legacy development chat, this additive route is NEVER usable without a key.
@@ -1897,7 +1911,7 @@ async def chat_stream(request: Request):
     if not message:
         return json_response({"error": "message is required"}, 400)
 
-    text_model = str(data.get("text_model") or TEXT_MODEL_230M).strip()
+    text_model = str(data.get("text_model") or TEXT_MODEL_1_7B).strip()
     known_text_models = {name.lower(): name for name in TEXT_MODEL_TAGS}
     text_model = known_text_models.get(text_model.lower(), text_model)
 
@@ -2038,7 +2052,7 @@ async def warmup(request: Request):
     vision = _parse_optional_bool((data or {}).get("vision")) or False
 
     allowed = VISION_MODEL_TAGS if vision else {**TEXT_MODEL_TAGS, **AUDIO_MODEL_TAGS, **OMNI_MODEL_TAGS}
-    selected = requested_model or (VISION_MODEL_2B if vision else TEXT_MODEL_230M)
+    selected = requested_model or (VISION_MODEL_2B if vision else TEXT_MODEL_1_7B)
 
     known = {name.lower() for name in allowed}
     if selected.lower() not in known:

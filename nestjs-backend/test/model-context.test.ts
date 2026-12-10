@@ -64,8 +64,8 @@ function contextSizesFromFrontend(): Map<string, number> {
 }
 
 describe("the context windows the Playground offers are the ones the server serves", () => {
-	it("reads five context sizes from the router presets", () => {
-		assert.equal(contextSizesFromPresets().size, 5);
+	it("reads four context sizes from the router presets", () => {
+		assert.equal(contextSizesFromPresets().size, 4);
 	});
 
 	it("the frontend table matches the router presets exactly", () => {
@@ -81,8 +81,10 @@ describe("the context windows the Playground offers are the ones the server serv
 			[...FRONTEND.matchAll(/\[(\w+)\]:\s*"((?:LFM2\.5|LFM3)-[\w.-]+\.gguf)"/g)].map((m) => [m[1], m[2]]),
 		);
 		assert.equal(files.size, 5, `parsed ${files.size} model file entries`);
+		const retired = new Set(["LFM2.5-230M-Q4_K_M.gguf"]);
 
 		for (const [constant, file] of files) {
+			if (retired.has(file)) continue;
 			const key = constants.get(constant);
 			assert.ok(key, `unknown model constant: ${constant}`);
 			const expected = fromPresets.get(file);
@@ -95,12 +97,11 @@ describe("the context windows the Playground offers are the ones the server serv
 		}
 	});
 
-	it("serves the LFM 3 family at 256K and keeps the Free 230M at 128K", () => {
-		// LFM 3 is trained and served with a 256K window; the 230M is retained at its
-		// native 128K. A model that quietly had a smaller window would be advertised
-		// as 256K and then truncate a long conversation, so the sizes are pinned.
+	it("serves the LFM 3 family at 256K", () => {
+		// LFM 3 is trained and served with a 256K window. A model that quietly had a
+		// smaller window would be advertised as 256K and then truncate a long
+		// conversation, so the sizes are pinned.
 		const sizes = contextSizesFromPresets();
-		assert.equal(sizes.get("LFM2.5-230M-Q4_K_M.gguf"), 131072, "the Free model is served with 128K");
 		for (const file of ["LFM3-1.7B-Q4_K_M.gguf", "LFM3-VL-2B-Q4_K_M.gguf", "LFM3-Audio-2B-Q4_K_M.gguf", "LFM3-Omni-2B-Q4_K_M.gguf"]) {
 			assert.equal(sizes.get(file), 262144, `${file} is served with 256K`);
 		}

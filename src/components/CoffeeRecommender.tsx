@@ -14,11 +14,12 @@ import useCart from "@/hooks/useCart";
 import type { CoffeeProduct } from "@/data/coffee";
 import { useCoffeeCollections } from "@/hooks/useCoffeeCollections";
 import { readSnapshot } from "@/lib/clientSnapshotCache";
-import { getOrCreateFingerprint } from "@/lib/fingerprint";
 import { useNotifications } from "@/components/NotificationsProvider";
 import AddCapsulesPopup from "@/components/AddCapsulesPopup";
 import { smartSearchMolecule, isMoleculeQuery, extractMoleculeQuery } from "@/lib/moleculeSearch";
 import { buildPageHref } from "@/lib/pages";
+import { createObjectUrls, revokeObjectUrls } from "@/lib/objectUrls";
+import { detectModelUsageKey, MODEL_USAGE_LABEL_BY_KEY, type ModelUsageKey } from "@/lib/kafelotModelUsage";
 import { AiBalanceExhausted, readBalanceGate, type BalanceGate } from "@/components/ai/AiBalanceExhausted";
 import { clearAccountSession, readAccountSession } from "@/lib/accountSession";
 import KafelotStats from "./kafelot/KafelotStats";
@@ -29,7 +30,6 @@ import {
 	ChartBarIcon,
 	ClockIcon,
 	HistoryCircleIcon,
-	GithubCopilotIcon,
 	SparklesIcon,
 	MessageCircleIcon,
 	MagnifierIcon,
@@ -58,7 +58,6 @@ import {
 	tierAllowsModel,
 	tierCanUseThinkingModel,
 	OMNI_MODEL_2B,
-	TEXT_MODEL_230M,
 	TEXT_MODEL_1_7B,
 	VISION_MODEL_2B,
 	type TextModelKey,
@@ -152,6 +151,7 @@ type MoleculeMessageView = {
 };
 
 type Message = {
+	id?: string;
 	role: "user" | "assistant";
 	content: string;
 	products?: CoffeeProduct[];
@@ -161,50 +161,13 @@ type Message = {
 	molecule?: MoleculeMessageView;
 };
 
+/** Stable keys for legacy saved messages that predate message ids. */
+const legacyMessageIds = new WeakMap<Message, string>();
+
 type StylizedModelInfo = {
 	label: string;
 	accent: "lfm" | "minilm" | "clip";
 };
-
-type ModelUsageKey = "lfm2" | "lfm2Thinking" | "lfm2Vision" | "lfm2Audio" | "lfm2Omni" | "other";
-
-const MODEL_USAGE_LABEL_BY_KEY: Record<ModelUsageKey, string> = {
-	lfm2: "LFM 3",
-	lfm2Thinking: "LFM 3 Thinking",
-	lfm2Vision: "LFM 3 VL",
-	lfm2Audio: "LFM 3 Audio",
-	lfm2Omni: "LFM 3 Omni",
-	other: "Other / Fallback",
-};
-
-/**
- * Buckets an assistant message's `modelUsed` into one of the six keys
- * `KafelotUsage` renders.
- *
- * `modelUsed` is the display label the gateway echoes back, i.e. a value from
- * `MODEL_LABEL_BY_KEY` ("LFM 3 1.7B", "LFM 3 1.7B Thinking", "LFM 3 VL 2B",
- * "LFM 3 Audio 2B", "LFM 3 Omni 2B"). Order matters: the specific modalities are
- * tested before the generic text bucket.
- *
- * The LFM 2.5 names are still recognised on purpose -- conversations saved before
- * the model swap carry the old `modelUsed` strings, and without this they would
- * all collapse into "Other".
- */
-function detectModelUsageKey(rawModel?: string): ModelUsageKey {
-	const normalized = String(rawModel || "")
-		.trim()
-		.toLowerCase();
-
-	if (!normalized) return "other";
-	if (normalized.includes("omni")) return "lfm2Omni";
-	if (normalized.includes("audio")) return "lfm2Audio";
-	if (normalized.includes("thinking") || normalized.includes("qwen 3 thinking")) return "lfm2Thinking";
-	if (normalized.includes("vl") || normalized.includes("vision")) return "lfm2Vision";
-	if (normalized.includes("lfm")) return "lfm2";
-	if (normalized.includes("qwen") || normalized.includes("gemma")) return "lfm2";
-	if (normalized.includes("minilm")) return "other";
-	return "other";
-}
 
 function isHighDemandUnavailableModel(rawModel?: string): boolean {
 	const normalized = String(rawModel || "")
@@ -692,7 +655,7 @@ export default React.memo(function CoffeeRecommender() {
 	// The user's *intent*. The effective model is derived below, because a tier change
 	// can invalidate the stored choice and an effect that resets it would be a
 	// synchronous setState during commit.
-	const [selectedModelIntent, setSelectedModelIntent] = useState<TextModelKey>(TEXT_MODEL_230M);
+	const [selectedModelIntent, setSelectedModelIntent] = useState<TextModelKey>(TEXT_MODEL_1_7B);
 	const [selectedVisionModelIntent, setSelectedVisionModelIntent] =
 		useState<VisionModelKey>(VISION_MODEL_2B);
 	const [chemistryMode, setChemistryMode] = useState(false);
@@ -713,9 +676,27 @@ export default React.memo(function CoffeeRecommender() {
 	const [isTyping, setIsTyping] = useState(false);
 	const abortControllerRef = useRef<AbortController | null>(null);
 	const currentRequestIdRef = useRef<string | null>(null);
+	const requestSequenceRef = useRef(0);
+	const messageKey = (message: Message) => {
+		if (message.id) return message.id;
+		const cached = legacyMessageIds.get(message);
+		if (cached) return cached;
+		const id = crypto.randomUUID();
+		legacyMessageIds.set(message, id);
+		return id;
+	};
 	const submitCooldownRef = useRef<number>(0);
 	const moleculeVizCacheRef = useRef<Record<string, { molecule: Record<string, unknown>; svg?: string; sdf?: string }>>({});
 	const [chatImages, setChatImages] = useState<File[]>([]);
+	const chatImagePreviews = useMemo(() => createObjectUrls(chatImages), [chatImages]);
+	useEffect(() => () => revokeObjectUrls(chatImagePreviews), [chatImagePreviews]);
+	useEffect(() => {
+		const el = chatMessagesRef.current;
+		if (!el) return;
+		const last = chatMessages[chatMessages.length - 1];
+		const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 160;
+		if (nearBottom || last?.role === "user" || isTyping) el.scrollTop = el.scrollHeight;
+	}, [chatMessages, isTyping]);
 
 	// Prompt limit tracking
 	const [promptsRemaining, setPromptsRemaining] = useState<number | null>(null);
@@ -746,6 +727,7 @@ export default React.memo(function CoffeeRecommender() {
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const textareaRef = useRef<HTMLTextAreaElement>(null);
 	const recommenderRef = useRef<HTMLDivElement>(null);
+	const chatMessagesRef = useRef<HTMLDivElement>(null);
 	const editingMessageIdxRef = useRef<number | null>(null);
 	const lastSavedConversationSignatureRef = useRef<string>("");
 	const [editingMessageIdx, setEditingMessageIdx] = useState<number | null>(null);
@@ -794,11 +776,11 @@ export default React.memo(function CoffeeRecommender() {
 	const stats = useMemo(() => {
 		const categoryCounts = { coffee: 0, chemistry: 0, general: 0 };
 		const modelPromptCounts: Record<ModelUsageKey, number> = {
-			lfm2: 0,
-			lfm2Thinking: 0,
-			lfm2Vision: 0,
-			lfm2Audio: 0,
-			lfm2Omni: 0,
+			text: 0,
+			thinking: 0,
+			vision: 0,
+			audio: 0,
+			omni: 0,
 			other: 0,
 		};
 
@@ -824,7 +806,7 @@ export default React.memo(function CoffeeRecommender() {
 						: 0;
 				return acc;
 			},
-			{ lfm2: 0, lfm2Thinking: 0, lfm2Vision: 0, lfm2Audio: 0, lfm2Omni: 0, other: 0 } as Record<ModelUsageKey, number>,
+			{ text: 0, thinking: 0, vision: 0, audio: 0, omni: 0, other: 0 } as Record<ModelUsageKey, number>,
 		);
 
 		const buildPromptScopeStats = (scope: PromptScope): PromptScopeStats => {
@@ -887,7 +869,7 @@ export default React.memo(function CoffeeRecommender() {
 	// fall back to the first allowed model during render instead of writing state.
 	const selectedModel = allowedTextModels.includes(selectedModelIntent)
 		? selectedModelIntent
-		: (allowedTextModels[0] ?? TEXT_MODEL_230M);
+		: (allowedTextModels[0] ?? TEXT_MODEL_1_7B);
 	const selectedVisionModel =
 		allowedVisionModels.includes(selectedVisionModelIntent)
 			? selectedVisionModelIntent
@@ -1130,7 +1112,7 @@ export default React.memo(function CoffeeRecommender() {
 						const expireSession = () => {
 							clearAccountSession();
 							setUserSubscription("none");
-							setSelectedModelIntent(TEXT_MODEL_230M);
+							setSelectedModelIntent(TEXT_MODEL_1_7B);
 							fetchPromptStatus("general");
 						};
 
@@ -1154,7 +1136,7 @@ export default React.memo(function CoffeeRecommender() {
 								}
 								setUserSubscription(tier);
 
-								setSelectedModelIntent(TEXT_MODEL_230M);
+								setSelectedModelIntent(TEXT_MODEL_1_7B);
 							})
 							.catch((subscriptionError) => {
 								if ((subscriptionError as Error)?.message === "AUTH_EXPIRED") {
@@ -1184,7 +1166,7 @@ export default React.memo(function CoffeeRecommender() {
 											throw new Error("AUTH_ME_SUBSCRIPTION_MISSING");
 										}
 										setUserSubscription(sub);
-										setSelectedModelIntent(TEXT_MODEL_230M);
+										setSelectedModelIntent(TEXT_MODEL_1_7B);
 									})
 									.catch((authError) => {
 										if ((authError as Error)?.message === "AUTH_EXPIRED") {
@@ -1193,7 +1175,7 @@ export default React.memo(function CoffeeRecommender() {
 										}
 										const sessionTier = normalizeUserSubscriptionTier(accountSession.subscription, "free");
 										setUserSubscription(sessionTier);
-										setSelectedModelIntent(TEXT_MODEL_230M);
+										setSelectedModelIntent(TEXT_MODEL_1_7B);
 									});
 							});
 					}
@@ -1334,51 +1316,6 @@ export default React.memo(function CoffeeRecommender() {
 			document.body.classList.remove(cls);
 		}
 		return () => document.body.classList.remove(cls);
-	}, [open]);
-
-	// Isolate wheel/scroll events inside the recommender window — momentum-based smooth scrolling
-	useEffect(() => {
-		const el = recommenderRef.current;
-		if (!el) return;
-		let velocity = 0;
-		let rafId: number | null = null;
-		let scrollEl: HTMLElement | null = null;
-		const tick = () => {
-			if (!scrollEl || Math.abs(velocity) < 0.28) {
-				velocity = 0;
-				rafId = null;
-				return;
-			}
-			scrollEl.scrollTop += velocity;
-			velocity *= 0.82; // stronger friction for slower deceleration
-			rafId = requestAnimationFrame(tick);
-		};
-		const handleWheel = (e: WheelEvent) => {
-			e.preventDefault();
-			let target = e.target as HTMLElement | null;
-			let found: HTMLElement | null = null;
-			while (target && target !== el) {
-				const { overflowY } = window.getComputedStyle(target);
-				if ((overflowY === "auto" || overflowY === "scroll") && target.scrollHeight > target.clientHeight) {
-					found = target;
-					break;
-				}
-				target = target.parentElement;
-			}
-			if (!found) found = el.querySelector(".recommender-body") as HTMLElement | null;
-			if (!found) return;
-			if (found !== scrollEl) {
-				velocity = 0;
-				scrollEl = found;
-			}
-			velocity += e.deltaY * 0.28;
-			if (!rafId) rafId = requestAnimationFrame(tick);
-		};
-		el.addEventListener("wheel", handleWheel, { passive: false });
-		return () => {
-			el.removeEventListener("wheel", handleWheel);
-			if (rafId) cancelAnimationFrame(rafId);
-		};
 	}, [open]);
 
 	const toggleNote = useCallback((note: string) => {
@@ -1845,6 +1782,7 @@ export default React.memo(function CoffeeRecommender() {
 		);
 		const validImageDataUrls = imageDataUrls.filter((value): value is string => Boolean(value));
 		const userMsg: Message = {
+			id: crypto.randomUUID(),
 			role: "user",
 			content: prompt || (validImageDataUrls.length > 0 ? "" : "[Image attached]"),
 			...(validImageDataUrls.length > 0 ? { image: validImageDataUrls[0] } : {}),
@@ -1880,8 +1818,6 @@ export default React.memo(function CoffeeRecommender() {
 				);
 			}
 		}
-		setIsTyping(true);
-
 		const lowerPrompt = prompt.toLowerCase();
 		const moleculeRequested =
 			chemistryMode && (isMoleculeQuery(prompt) || /CHEMBL\d+/i.test(prompt) || !!extractMoleculeQuery(prompt));
@@ -1895,13 +1831,15 @@ export default React.memo(function CoffeeRecommender() {
 			const lockedVisionMsg: Message = {
 				role: "assistant",
 				content: "Image analysis is available for BASIC, PLUS, PRO, MAX, and ULTIMATE subscriptions.",
-				modelUsed: "qwen3-vl-2b-q4_0-gguf-locked-tier",
+				modelUsed: "lfm3-vl-2b-q4_k_m-gguf-locked-tier",
 			};
 			setChatMessages((m) => [...m, lockedVisionMsg]);
 			setIsTyping(false);
 			return;
 		}
 
+		const requestSequence = ++requestSequenceRef.current;
+		setIsTyping(true);
 		try {
 			// Create AbortController for this request
 			abortControllerRef.current = new AbortController();
@@ -1991,6 +1929,7 @@ export default React.memo(function CoffeeRecommender() {
 				body: fetchBody,
 				signal: abortControllerRef.current.signal,
 			});
+			if (requestSequence !== requestSequenceRef.current) return;
 
 			if (!response.ok) {
 				const errorData = await response.json().catch(
@@ -2007,6 +1946,7 @@ export default React.memo(function CoffeeRecommender() {
 							model_key?: string;
 						},
 				);
+				if (requestSequence !== requestSequenceRef.current) return;
 				if (response.status === 401 || errorData.error === "AUTH_SESSION_INVALID") {
 					clearAccountSession();
 					setUserSubscription("none");
@@ -2101,7 +2041,7 @@ export default React.memo(function CoffeeRecommender() {
 						content:
 							errorData.message ||
 							"Image analysis is available for BASIC, PLUS, PRO, MAX, and ULTIMATE subscriptions.",
-						modelUsed: errorData.model_used || "qwen3-vl-2b-q4_0-gguf-locked-tier",
+						modelUsed: errorData.model_used || "lfm3-vl-2b-q4_k_m-gguf-locked-tier",
 					};
 					setChatMessages((m) => [...m, lockedMsg]);
 					return;
@@ -2123,7 +2063,7 @@ export default React.memo(function CoffeeRecommender() {
 						modelUsed:
 							errorData.model_used ||
 							(imageToSend
-								? "qwen3-vl-2b-q4_0.gguf-vision-unavailable-high-demand"
+								? "LFM3-VL-2B-Q4_K_M.gguf-vision-unavailable-high-demand"
 								: "minilm-l6-v2-gguf-unavailable-high-demand"),
 					};
 					setChatMessages((m) => [...m, unavailableMsg]);
@@ -2249,7 +2189,9 @@ export default React.memo(function CoffeeRecommender() {
 				}
 			}
 
+			if (requestSequence !== requestSequenceRef.current) return;
 			const assistantMsg: Message = {
+				id: crypto.randomUUID(),
 				role: "assistant",
 				content: assistantContent,
 				modelUsed: modelUsedLabel,
@@ -2264,6 +2206,7 @@ export default React.memo(function CoffeeRecommender() {
 				// User cancelled, don't show error
 				return;
 			}
+			if (requestSequence !== requestSequenceRef.current) return;
 			console.error("Chat error:", error);
 			const errorText =
 				error instanceof Error
@@ -2297,9 +2240,11 @@ export default React.memo(function CoffeeRecommender() {
 			};
 			setChatMessages((m) => [...m, assistantMsg]);
 		} finally {
-			abortControllerRef.current = null;
-			currentRequestIdRef.current = null;
-			setIsTyping(false);
+			if (requestSequence === requestSequenceRef.current) {
+				abortControllerRef.current = null;
+				currentRequestIdRef.current = null;
+				setIsTyping(false);
+			}
 		}
 	}, [
 		chatInput,
@@ -2402,23 +2347,26 @@ export default React.memo(function CoffeeRecommender() {
 
 	// Stop generation handler
 	const handleStopGeneration = useCallback(async () => {
-		// Abort the frontend fetch
+		// Invalidate the in-flight request before aborting, so a late response cannot
+		// append into the conversation after the user has stopped it.
+		requestSequenceRef.current++;
+		const requestId = currentRequestIdRef.current;
 		if (abortControllerRef.current) {
 			abortControllerRef.current.abort();
 			abortControllerRef.current = null;
 		}
+		currentRequestIdRef.current = null;
 
 		// Cancel on the server side
-		if (currentRequestIdRef.current) {
+		if (requestId) {
 			try {
-				await fetch(`/api/python-chat?request_id=${currentRequestIdRef.current}`, {
+				await fetch(`/api/python-chat?request_id=${requestId}`, {
 					method: "DELETE",
 				});
 			} catch (e) {
 				// Ignore cancellation errors
 				console.warn("Failed to cancel server request:", e);
 			}
-			currentRequestIdRef.current = null;
 		}
 
 		setIsTyping(false);
@@ -2486,7 +2434,7 @@ export default React.memo(function CoffeeRecommender() {
 								>
 									<BulbSvg className="recommender-inline-icon" />{" "}
 									<div>
-										<strong>Tip:</strong> Log in to unlock chat history and subscription-based Qwen 3 for
+										<strong>Tip:</strong> Log in to unlock chat history and subscription-based LFM 3 for
 										Molecule Helper text chemistry.
 									</div>
 								</div>
@@ -2809,7 +2757,7 @@ export default React.memo(function CoffeeRecommender() {
 								}}
 								title={
 									hasVisionAccess
-										? "Molecule Helper - text chemistry plus Qwen 3 VL vision analysis."
+										? "Molecule Helper - text chemistry plus LFM 3 VL vision analysis."
 										: "Molecule Helper - text chemistry mode only. Vision upload requires BASIC or higher."
 								}
 							>
@@ -2885,7 +2833,7 @@ export default React.memo(function CoffeeRecommender() {
 															? "This plan includes LFM 3 1.7B and LFM 3 VL vision."
 															: hasThinkingAccess
 																? "This plan includes LFM 3 1.7B with optional reasoning."
-																: "FREE uses the fastest LFM 2.5 230M model."}
+																: "FREE uses LFM 3 1.7B."}
 										</p>
 										{!isLoggedIn && (
 											<p
@@ -3063,7 +3011,7 @@ export default React.memo(function CoffeeRecommender() {
 							</>
 						}
 
-						<div className="chat-messages">
+						<div ref={chatMessagesRef} className="chat-messages" role="log" aria-live="polite" aria-relevant="additions text" aria-busy={isTyping}>
 							{chatMessages.length === 0 && (
 								<div className={`chat-welcome ${chemistryMode ? "molecule-helper-welcome" : ""}`}>
 									{chatMode === "coffee" ? (
@@ -3086,7 +3034,7 @@ export default React.memo(function CoffeeRecommender() {
 											<div style={{ fontWeight: 600 }}>
 												<BrandGrokIcon size={16} className="inline mr-1" />{" "}
 												<strong>Molecule Helper</strong>{" "}
-												<span style={{ color: "rgba(250, 204, 144, 0.6)" }}>(Qwen 3 VL Vision)</span>
+												<span style={{ color: "rgba(250, 204, 144, 0.6)" }}>(LFM 3 VL Vision)</span>
 											</div>
 											<p>Explore molecular structures with 2D/3D visualizations! Try asking:</p>
 											<ul>
@@ -3140,10 +3088,10 @@ export default React.memo(function CoffeeRecommender() {
 										: [];
 
 								return (
-									<div key={idx} className={`chat-message ${msg.role}`}>
+									<div key={messageKey(msg)} className={`chat-message ${msg.role}`} data-message-id={msg.id}>
 										{msg.role === "assistant" && (
 											<div className="chat-avatar">
-												<GithubCopilotIcon size={20} />
+												<BrandLiquidIcon size={20} />
 											</div>
 										)}
 										{msg.role === "user" && messageImages.length > 0 && (
@@ -3385,13 +3333,13 @@ export default React.memo(function CoffeeRecommender() {
 						</div>
 						<div className="chat-input-area">
 							{chatImages.length > 0 && (
-								<div className="chat-image-preview" style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-									{chatImages.map((imageFile, imageIdx) => (
-										<div key={`${imageFile.name}-${imageIdx}`} style={{ position: "relative" }}>
+								<div className="chat-image-preview">
+									{chatImages.map((imageFile, imageIdx) => chatImagePreviews[imageIdx] ? (
+										<div key={`${imageFile.name}-${imageFile.size}-${imageFile.lastModified}`} className="chat-image-item">
 											<img
-												src={URL.createObjectURL(imageFile)}
+												src={chatImagePreviews[imageIdx]}
 												alt={`Selected image ${imageIdx + 1}`}
-												style={{ maxHeight: "80px", borderRadius: "6px", objectFit: "contain" }}
+												className="chat-image-thumb"
 											/>
 											<button
 												onClick={() =>
@@ -3403,7 +3351,7 @@ export default React.memo(function CoffeeRecommender() {
 												×
 											</button>
 										</div>
-									))}
+									) : null)}
 								</div>
 							)}
 							{editingMessageIdx !== null && (
@@ -3459,28 +3407,14 @@ export default React.memo(function CoffeeRecommender() {
 									aria-label={isTyping ? "Stop generation" : "Send message"}
 								>
 									{isTyping ? (
-										<span
-											style={{
-												display: "inline-block",
-												width: 14,
-												height: 14,
-												background: "currentColor",
-												borderRadius: 2,
-											}}
-										/>
+										<span className="stop-square" />
 									) : (
 										<SendHorizontalIcon size={18} />
 									)}
 								</button>
 							</div>
 							{hasVisionAccess && (
-								<div
-									style={{
-										marginTop: "0.35rem",
-										fontSize: "0.76rem",
-										color: "rgba(250, 204, 144, 0.62)",
-									}}
-								>
+								<div className="chat-vision-hint">
 									{visionUploadPolicyHint}
 								</div>
 							)}
@@ -3657,7 +3591,7 @@ export default React.memo(function CoffeeRecommender() {
 				onClick={() => setOpen((v) => !v)}
 				title="Kafelot - Your coffee pilot explorer"
 			>
-				<GithubCopilotIcon size={24} />
+				<BrandLiquidIcon size={24} />
 			</button>
 			{mounted ? createPortal(dock, document.body) : null}
 			{mediaLightbox && (
@@ -3665,15 +3599,18 @@ export default React.memo(function CoffeeRecommender() {
 					<div
 						className="chat-media-lightbox-dialog"
 						onClick={(e) => e.stopPropagation()}
+						onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setMediaLightbox(null); } }}
 						role="dialog"
 						aria-modal="true"
 						aria-label={mediaLightbox.title || "Media preview"}
+						tabIndex={-1}
 					>
 						<button
 							type="button"
 							className="chat-media-lightbox-close"
 							onClick={() => setMediaLightbox(null)}
 							aria-label="Close preview"
+							autoFocus
 						>
 							<XIcon size={18} />
 						</button>

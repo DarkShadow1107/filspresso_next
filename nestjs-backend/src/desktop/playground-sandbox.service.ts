@@ -6,6 +6,7 @@ import { AddonsService } from "../billing/addons.service";
 import { canUseSpectre } from "../billing/tier-allowance";
 import { fetchBounded } from "../common/utils/httpClient";
 import { PlaygroundRunEventsService, type RunEventKind } from "./playground-run-events.service";
+import type { StagedGithubProject } from "./playground-context.service";
 
 /**
  * Shape of the broker's frames we mirror. Only these become durable rows; everything else
@@ -40,13 +41,18 @@ export class PlaygroundSandboxService {
 
 	private url(path: string) { return `${process.env.PLAYGROUND_SANDBOX_URL!.replace(/\/+$/, "")}${path}`; }
 
-	async request(accountId: number, method: string, path: string, body?: unknown, signal?: AbortSignal) {
+	async request(accountId: number, method: string, path: string, body?: unknown, signal?: AbortSignal,
+		options: { timeoutMs?: number; maxResponseBytes?: number; maxRequestBytes?: number } = {}) {
 		// Losing entitlement must not prevent an authenticated owner from discarding an
 		// existing workload. The broker independently checks ownership on DELETE.
 		const headers = await this.headers(accountId, method !== "DELETE");
 		signal?.throwIfAborted();
+		const encodedBody = body === undefined ? undefined : JSON.stringify(body);
+		if (encodedBody !== undefined && Buffer.byteLength(encodedBody, "utf8") > (options.maxRequestBytes ?? 2 * 1024 * 1024))
+			throw new HttpException({ error: "SANDBOX_REQUEST_TOO_LARGE" }, 413);
 		try {
-			const response = await fetchBounded(this.url(path), { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal, timeoutMs: 20_000, maxBytes: 2 * 1024 * 1024, redirect: "error" });
+			const response = await fetchBounded(this.url(path), { method, headers, body: encodedBody, signal,
+				timeoutMs: options.timeoutMs ?? 20_000, maxBytes: options.maxResponseBytes ?? 2 * 1024 * 1024, redirect: "error" });
 			const result = await response.json() as { detail?: unknown; message?: string; id?: unknown; network?: unknown; [key: string]: unknown };
 			if (!response.ok) throw new HttpException({ error: "SANDBOX_REFUSED", message: typeof result.detail === "string" ? result.detail : result.message || "Sandbox operation refused." }, response.status);
 			this.recordWorkspace(accountId, method, path, result);
@@ -55,6 +61,17 @@ export class PlaygroundSandboxService {
 			if (error instanceof HttpException) throw error;
 			throw new ServiceUnavailableException({ error: "SANDBOX_UNAVAILABLE", message: "The hosted sandbox could not be reached." });
 		}
+	}
+
+	async importGithubProject(accountId: number, identity: string, project: StagedGithubProject, signal?: AbortSignal) {
+		if (!CONTAINER_ID_PATTERN.test(identity)) throw new ForbiddenException();
+		const body = { files: project.files.map(file => ({ path: file.path, contentBase64: file.contentBase64, bytes: file.bytes })), totalBytes: project.bytes };
+		const result = await this.request(accountId, "POST", `/sandboxes/${identity}/project`, body, signal,
+			{ timeoutMs: 180_000, maxResponseBytes: 64 * 1024, maxRequestBytes: 48 * 1024 * 1024 });
+		if (result.sandboxId !== identity || result.files !== project.files.length || result.bytes !== project.bytes || result.staged !== true)
+			throw new ServiceUnavailableException({ error: "SANDBOX_IMPORT_UNCONFIRMED", message: "The repository import was not confirmed. Discard this workspace before retrying." });
+		return { version: 1, sandboxId: identity, repository: project.repository, files: project.files.length,
+			bytes: project.bytes, skippedFiles: project.skippedFiles, staged: true };
 	}
 
 	/** Bounded, terminal broker evidence for the agent action service. No client-reported

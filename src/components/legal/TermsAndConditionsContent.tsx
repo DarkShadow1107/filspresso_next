@@ -15,7 +15,7 @@ const sections = [
 					Terms of Use (&quot;<strong>Terms</strong>&quot;). If you do not agree, you must not use the Service.
 				</p>
 				<p>
-					<em>Last updated: March 11, 2026</em>
+					<em>Last updated: December 10, 2026</em>
 				</p>
 			</>
 		),
@@ -92,8 +92,9 @@ const sections = [
 		content: (
 			<>
 				<p>
-					Kafelot is an AI-powered coffee assistant that uses subscription-selected GGUF models (MiniLM, LFM, Gemma,
-					and vision models where available) to respond to your questions. By using Kafelot you agree to the following:
+					Kafelot is an AI-powered coffee assistant that uses subscription-selected GGUF models (MiniLM embeddings
+					and the LFM 3 text, vision and audio models where available) to respond to your questions. By using Kafelot
+					you agree to the following:
 				</p>
 				<ul>
 					<li>
@@ -106,8 +107,9 @@ const sections = [
 					</li>
 					<li>
 						<strong>Data handling</strong> — your messages are processed by our AI backend. Logged-in users may save
-						conversation history which can be deleted at any time. Full details in the{" "}
-						<Link href="/kafelot-privacy">Kafelot Privacy page</Link>.
+						conversation history which can be deleted at any time. Full details are in the{" "}
+						<Link href="/kafelot-privacy">Kafelot Privacy page</Link> and our{" "}
+						<Link href="/privacy-policy">Privacy Policy</Link>.
 					</li>
 					<li>
 						<strong>Availability</strong> — Kafelot is provided on a best-effort basis. We do not guarantee uptime or
@@ -144,6 +146,38 @@ const sections = [
 						your own risk.
 					</li>
 				</ul>
+			</>
+		),
+	},
+	{
+		id: "data-protection",
+		title: "Data Protection",
+		content: (
+			<>
+				<p>
+					Filspresso is the <strong>controller</strong> of the personal data processed to provide the Service
+					(&quot;<strong>service data</strong>&quot;). Service data includes your account details, orders and
+					subscriptions, IoT device data, Kafelot conversations, usage and security logs, and support communications.
+					Payment card details are handled by our payment provider as described in the Privacy Policy.
+				</p>
+				<p>
+					We process service data to perform our contract with you (providing the Service, fulfilling orders and
+					subscriptions, operating Kafelot and IoT features), to comply with legal obligations, and for our legitimate
+					interests in operating, securing and improving the Service, preventing fraud and abuse, and understanding how
+					the Service is used. Where the law requires consent for a specific processing activity, we will ask for it
+					separately.
+				</p>
+				<p>
+					Our <Link href="/privacy-policy">Privacy Policy</Link> explains the categories of data, purposes, legal bases,
+					recipients and sub-processors, international transfers, retention periods and your rights, including how to
+					lodge a complaint with a supervisory authority. Kafelot-specific processing is described on the{" "}
+					<Link href="/kafelot-privacy">Kafelot Privacy page</Link>.
+				</p>
+				<p>
+					Nothing in these Terms limits your statutory data-protection rights. If these Terms appear to conflict with
+					mandatory data-protection law, the law prevails. You can contact us about data protection at{" "}
+					<a href="mailto:privacy@filspresso.com">privacy@filspresso.com</a>.
+				</p>
 			</>
 		),
 	},

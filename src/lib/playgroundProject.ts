@@ -1,13 +1,13 @@
 import { isReviewWorkspacePath } from "./playgroundAgentReview";
 
-export const PROJECT_LIMITS = Object.freeze({ files: 256, fileBytes: 262_144, totalBytes: 8_388_608 });
+export const PROJECT_LIMITS = Object.freeze({ files: 1000, fileBytes: 262_144, totalBytes: 30 * 1024 * 1024 });
 export type ProjectFile = Readonly<{ path: string; text: string }>;
 export type ProjectArtifact = Readonly<{ version: 1; kind: "filspresso-text-project"; files: readonly (ProjectFile & { bytes: number; sha256: string })[]; totalBytes: number }>;
 const utf8 = new TextEncoder();
 
 /** Portable, client-local text project only. Never an executable archive or permission. */
 export function validateProject(files: readonly ProjectFile[]): readonly ProjectFile[] {
-	if (files.length > PROJECT_LIMITS.files) throw new Error("Project exceeds 256 files.");
+	if (files.length > PROJECT_LIMITS.files) throw new Error("Project exceeds 1,000 files.");
 	const seen = new Set<string>(); let total = 0;
 	const result = files.map(file => {
 		if (!file || !isReviewWorkspacePath(file.path) || file.path.split("/").length > 16 || typeof file.text !== "string" ||
@@ -15,7 +15,7 @@ export function validateProject(files: readonly ProjectFile[]): readonly Project
 		const key = file.path.toLowerCase();
 		if (seen.has(key) || [...seen].some(other => other.startsWith(key + "/") || key.startsWith(other + "/"))) throw new Error("Project contains duplicate paths or file/directory aliases.");
 		seen.add(key); const bytes = utf8.encode(file.text).length; total += bytes;
-		if (bytes > PROJECT_LIMITS.fileBytes || total > PROJECT_LIMITS.totalBytes) throw new Error("Project exceeds the 256 KiB/file or 8 MiB total byte limit.");
+		if (bytes > PROJECT_LIMITS.fileBytes || total > PROJECT_LIMITS.totalBytes) throw new Error("Project exceeds the 256 KiB/file or 30 MiB total byte limit.");
 		return Object.freeze({ path: file.path, text: file.text });
 	});
 	return Object.freeze(result.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0));

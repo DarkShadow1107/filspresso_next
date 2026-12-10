@@ -160,7 +160,7 @@ export class HostedAgentWorkspace {
 		const timer = setTimeout(() => controller.abort(), 60_000);
 		try {
 			const listing = await this.io.json(`/api/playground/sandbox/${workspace.id}/files`, "GET", undefined, controller.signal, 20_000, false);
-			if (!Array.isArray(listing.files) || listing.files.length > 256 || listing.files.some(path => typeof path !== "string")) throw new Error("Workspace listing is invalid or exceeds 256 files.");
+			if (!Array.isArray(listing.files) || listing.files.length > 1000 || listing.files.some(path => typeof path !== "string")) throw new Error("Workspace listing is invalid or exceeds 1,000 files.");
 			validateProject(listing.files.map(path => ({ path, text: "" })));
 			const files: ProjectFile[] = [];
 			for (const path of listing.files as string[]) {
@@ -171,6 +171,47 @@ export class HostedAgentWorkspace {
 			}
 			if (!this.current(controller, revision)) throw new Error("Workspace changed during inspection.");
 			return validateProject(files);
+		} finally {
+			clearTimeout(timer);
+			if (this.active === controller && this.revision === revision) { this.active = null; this.publish({ ...this.state, phase: previousPhase }); }
+		}
+	}
+	async stageGithubRepository(url: string, confirmed: boolean): Promise<{ repository: string; files: number; bytes: number; skippedFiles: number }> {
+		if (confirmed !== true || !/^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}\/?$/i.test(url.trim()))
+			throw new Error("Explicitly confirm a public GitHub repository URL before staging.");
+		if (this.active || this.disposed || this.state.quarantined || this.state.requiresReset) throw new Error("Stop or discard the current operation before staging a repository.");
+		if (!this.state.workspace) {
+			await this.check();
+			if (!this.state.executionEnabled || !this.state.models.length) throw new Error(this.state.error || "Hosted sandbox staging is unavailable.");
+			await this.startSandbox();
+		}
+		const workspace = this.state.workspace;
+		if (!workspace) throw new Error(this.state.error || "A hosted sandbox could not be confirmed.");
+		const previousPhase = this.state.phase;
+		const job = this.begin("inspecting");
+		if (!job) throw new Error("Wait for the current operation to finish.");
+		const { controller, revision } = job;
+		const timer = setTimeout(() => controller.abort(), 180_000);
+		try {
+			const body = await this.io.json(`/api/playground/sandbox/${workspace.id}/project/github`, "POST",
+				{ url: url.trim(), confirmed: true }, controller.signal, 180_000, false);
+			if (!this.current(controller, revision)) throw new Error("Workspace changed during repository staging.");
+			if (body.version !== 1 || body.sandboxId !== workspace.id || body.staged !== true ||
+				typeof body.repository !== "string" || !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}$/.test(body.repository) ||
+				!Number.isSafeInteger(body.files) || Number(body.files) < 1 || Number(body.files) > 1000 ||
+				!Number.isSafeInteger(body.bytes) || Number(body.bytes) < 1 || Number(body.bytes) > 30 * 1024 * 1024 ||
+				!Number.isSafeInteger(body.skippedFiles) || Number(body.skippedFiles) < 0 || Number(body.skippedFiles) > 4000)
+				throw new Error("Repository staging was not confirmed by the server.");
+			return { repository: body.repository, files: Number(body.files), bytes: Number(body.bytes), skippedFiles: Number(body.skippedFiles) };
+		} catch (error) {
+			if (this.current(controller, revision)) {
+				const refusedBeforeImport = error instanceof AgentTransportError && [400, 403, 409, 413, 415].includes(error.status);
+				this.publish({ ...this.state, requiresReset: this.state.requiresReset || !refusedBeforeImport,
+					error: refusedBeforeImport
+						? "Repository staging was refused. A repository can be staged only into an empty sandbox; existing files were not replaced."
+						: "Repository staging was unconfirmed. Do not reuse this workspace; discard it before retrying." });
+			}
+			throw error;
 		} finally {
 			clearTimeout(timer);
 			if (this.active === controller && this.revision === revision) { this.active = null; this.publish({ ...this.state, phase: previousPhase }); }

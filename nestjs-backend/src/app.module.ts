@@ -27,6 +27,7 @@ import { SubscriptionsEngineModule } from "./subscriptions-engine/subscriptions-
 import { KafelotModule } from "./kafelot/kafelot.module";
 import { BillingModule } from "./billing/billing.controller";
 import { DesktopModule } from "./desktop/desktop.module";
+import { NoticesModule } from "./notices/notices.module";
 import { AuthGuardModule } from "./common/guards/auth-guard.module";
 import { RateLimitModule } from "./common/guards/rate-limit.module";
 
@@ -62,6 +63,7 @@ import { RateLimitModule } from "./common/guards/rate-limit.module";
 		KafelotModule,
 		BillingModule,
 		DesktopModule,
+		NoticesModule,
 		AuthGuardModule,
 	],
 	controllers: [AppController],

@@ -53,6 +53,5 @@ export default () => ({
 		rustCryptoUrl: String(process.env.RUST_CRYPTO_URL || "http://localhost:8090"),
 		invoiceServiceUrl: String(process.env.INVOICE_SERVICE_URL || "http://localhost:8082"),
 		goOpsUrl: String(process.env.GO_OPS_URL || "http://localhost:8083"),
-		kotlinSubscriptionsUrl: String(process.env.KOTLIN_SUBSCRIPTIONS_URL || "http://localhost:8084"),
 	},
 });

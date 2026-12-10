@@ -181,6 +181,8 @@
 .pgw-project-dialog > p { margin: 0 0 20px; color: #b59b86; font-size: 12px; line-height: 1.7; }
 .pgw-project-dialog label { display: flex; flex-direction: column; gap: 9px; font-size: 12px; }
 .pgw-project-dialog input { min-width: 0; width: 100%; padding: 12px; border: 1px solid #735037; border-radius: 8px; background: #15110e; color: #edcfb5; font-size: 12px; }
+.pgw-project-dialog label.pgw-stage-confirm { flex-direction: row; align-items: flex-start; gap: 9px; margin-top: 4px; color: #ead4c1; line-height: 1.6; }
+.pgw-project-dialog label.pgw-stage-confirm input { flex: 0 0 16px; width: 16px; height: 16px; margin: 2px 0 0; padding: 0; accent-color: #d99a68; }
 .pgw-project-dialog > div { display: flex; justify-content: flex-end; gap: 10px; margin-top: 23px; }
 .pgw-model-picker { display: flex; position: relative; align-items: center; gap: 6px; padding: 5px 7px; background: #332c29; border: 1px solid #4b3b30; border-radius: 7px; color: #e6d8cb; min-width: 0; }
 .pgw-model-picker select { width: auto; max-width: 220px; min-width: 0; padding: 0 13px 0 0; border: 0; background: transparent; color: inherit; font-size: 11px; cursor: pointer; }
@@ -442,6 +444,48 @@
 body:has(.pgw) .header_body { background: #100f10; }
 .pgw nav { letter-spacing: normal; }
 .pgw [role=log], .pgw-page-scroll, .pgw-runtime { scroll-margin-top: var(--pgw-nav-height, 120px); }
+
+/* Notices are system-wide product announcements, not a per-account inbox. */
+.pgw-notices { width: 100%; max-width: 850px; margin: 0 auto; }
+.pgw-notices-heading { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin: 4px 0 8px; }
+.pgw-notices-heading h1 { display: flex; align-items: center; gap: 13px; margin: 0; font-size: 29px; font-weight: 500; letter-spacing: -0.7px; color: #f2e1d4; }
+.pgw-notices-intro { margin: 0 0 24px; color: #a99b90; font-size: 13px; }
+.pgw-notices-list { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.pgw-notice-card { padding: 16px 18px; border: 1px solid #4b3a2e; border-radius: 10px; background: #211b18; color: #cfb49d; }
+.pgw-notice-card[data-status="complete"] { border-color: #735037; background: #251d18; }
+.pgw-notice-card-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 14px; }
+.pgw-notice-card h2 { margin: 0; font-size: 15px; font-weight: 600; color: #f2e1d4; }
+.pgw-notice-card time { flex: none; color: #8f8075; font-size: 11px; }
+.pgw-notice-card p { margin: 9px 0 0; font-size: 13px; line-height: 1.7; }
+@media (max-width: 680px) {
+	.pgw-notices-heading h1 { font-size: 23px; }
+	.pgw-notice-card-heading { align-items: flex-start; flex-direction: column; gap: 4px; }
+}
+
+/* llama.cpp parity pass: flatter surfaces, denser type and less ornamental chrome. */
+.pgw, .pgw-floating-panel { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+.pgw-floating-panel { border-radius: 10px; box-shadow: 0 8px 24px #0006; }
+.pgw .pgw-icon-button { border-radius: 7px; }
+.pgw .pgw-picker-trigger { border-radius: 5px; }
+.pgw-topbar { min-height: 52px; padding: 8px 20px; }
+.pgw-wordmark { font-size: 15px !important; color: var(--pgw-text); }
+.pgw-conversations { width: 240px; flex-basis: 240px; padding: 14px 12px; background: #171717; }
+.pgw-composer-area { padding: 12px 24px 18px; }
+.pgw .pgw-composer { padding: 12px 12px 8px; border-radius: 10px; border-color: #3a3a3a; background: #1c1c1c; }
+.pgw .pgw-composer:focus-within { border-color: #6f6f6f; }
+.pgw .pgw-composer textarea { min-height: 52px; max-height: 180px; font-size: 14px; line-height: 1.6; }
+.pgw-transcript { padding: 22px 32px; }
+.pgw .pgw-message { margin-bottom: 22px; font-size: 14px; line-height: 1.65; }
+.pgw .pgw-message-text p { margin-bottom: 11px; }
+.pgw .pgw-message-text h3 { margin: 15px 0 7px; }
+.pgw .pgw-message-text ul, .pgw .pgw-message-text ol { margin: 9px 0 14px; }
+.pgw .pgw-message-text p code, .pgw .pgw-message-text li code { background: #242424; border-color: #3b3b3b; color: #e7c7a8; }
+.pgw .pgw-message-meta { margin-top: 12px; gap: 10px; }
+.pgw .pgw-chat { min-height: 0; }
+.pgw .pgw-chat-empty { padding: 32px 0 44px; }
+.pgw .pgw-outlined-button, .pgw .pgw-primary-button, .pgw .pgw-text-button { border-radius: 6px; }
+.pgw .pgw-notice-card { border-radius: 7px; background: #1b1b1b; border-color: #3a3a3a; }
+.pgw .pgw-notice-card[data-status="complete"] { background: #1e1e1e; border-color: #555; }
 .pgw-nav-label { display: none; white-space: nowrap; font-size: 11px; }
 .pgw[data-rail-expanded=true] .pgw-rail { flex-basis: 205px; align-items: stretch; background: #141213; }
 .pgw[data-rail-expanded=true] .pgw-rail > .pgw-icon-button { width: 100%; justify-content: flex-start; gap: 14px; padding: 0 12px; }

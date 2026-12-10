@@ -108,7 +108,7 @@ Invoke-TestGroup "Service Restart & Resilience" {
 
     $result = Invoke-TestStep "Services recover after restart" -Optional {
         Wait-ComposeServices -RepoRootPath $RepoRoot -ComposeEnvFilePath $ComposeEnvFile `
-            -ServiceNames @("backend", "go_ops", "rust_crypto", "invoice_java", "kotlin_subscriptions") `
+            -ServiceNames @("backend", "go_ops", "rust_crypto", "invoice_java") `
             -TimeoutSeconds 420 -PollSeconds 5 -StableSeconds 60
     }
     Add-TestResult $result

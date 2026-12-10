@@ -52,11 +52,13 @@ export type TokenPrice = {
 	longContextPricing: boolean;
 	/** Human label, for the admin table and the picker. */
 	label: string;
+	/** Retired models keep their rates for historical charges but are not offered. */
+	retired?: boolean;
 };
 
 export const MODEL_TOKEN_PRICING: Record<string, TokenPrice> = {
 	// prettier-ignore
-	lfm2_5_230m_q4_k_m:   { apiInputPer1M:  0.30, apiOutputPer1M:  1.50, subscriberDiscountPercent: 30, longContextPricing: false, label: "LFM 2.5 230M" },
+	lfm2_5_230m_q4_k_m:   { apiInputPer1M:  0.30, apiOutputPer1M:  1.50, subscriberDiscountPercent: 30, longContextPricing: false, label: "LFM 2.5 230M", retired: true },
 	lfm3_1_7b_q4_k_m:     { apiInputPer1M: 15.00, apiOutputPer1M: 60.00, subscriberDiscountPercent:  0, longContextPricing: true, label: "LFM 3 1.7B" },
 	lfm3_vl_2b_q4_k_m:    { apiInputPer1M: 20.00, apiOutputPer1M: 80.00, subscriberDiscountPercent:  0, longContextPricing: true, label: "LFM 3 VL 2B" },
 	lfm3_audio_2b_q4_k_m: { apiInputPer1M: 20.00, apiOutputPer1M: 80.00, subscriberDiscountPercent:  0, longContextPricing: true, label: "LFM 3 Audio 2B" },
@@ -74,6 +76,14 @@ export const RETIRED_MODEL_PRICING: Record<string, TokenPrice> = {
 	lfm2_5_vl_3b_q4_k_m: { apiInputPer1M: 10, apiOutputPer1M: 50, subscriberDiscountPercent: 25, longContextPricing: false, label: "LFM 2.5 VL 3B" },
 	lfm2_5_audio_1_5b_q4_0: { apiInputPer1M: 5, apiOutputPer1M: 25, subscriberDiscountPercent: 25, longContextPricing: false, label: "LFM 2.5 Audio 1.5B" },
 };
+
+/** Retired entries from both tables, for historical price display only. */
+export function historicalPricingEntries(): Array<[string, TokenPrice]> {
+	return [
+		...Object.entries(RETIRED_MODEL_PRICING),
+		...Object.entries(MODEL_TOKEN_PRICING).filter(([, price]) => price.retired === true),
+	];
+}
 
 export type ResolvedTokenPrice = {
 	modelKey: string;
@@ -271,6 +281,8 @@ export function pricingTable(): {
 		outputMultiplier: null,
 		longContextThresholdTokens: LONG_CONTEXT_THRESHOLD_TOKENS,
 		longContextMultiplier: LONG_CONTEXT_PRICE_MULTIPLIER,
-		models: Object.keys(MODEL_TOKEN_PRICING).map((key) => resolveTokenPrice(key, false)),
+		models: Object.keys(MODEL_TOKEN_PRICING)
+			.filter((key) => MODEL_TOKEN_PRICING[key].retired !== true)
+			.map((key) => resolveTokenPrice(key, false)),
 	};
 }

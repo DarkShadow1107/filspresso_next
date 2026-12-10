@@ -96,9 +96,21 @@ public sealed class AppServices : IDisposable
 
     public PlaygroundSession Playground { get; }
 
+    public async Task<ApiResult<IReadOnlyList<ProductNotice>>> GetNoticesAsync(CancellationToken token = default)
+    {
+        if (!await Auth.EnsureAccessTokenAsync(token).ConfigureAwait(false) || Auth.Current is null)
+            return ApiResult<IReadOnlyList<ProductNotice>>.Failure(ApiError.Unauthenticated, "Sign in to read notices.", 401);
+        return await _api.GetNoticesAsync(Auth.Current.AccessToken, token).ConfigureAwait(false);
+    }
+
     /// <summary>Model transport only. The caller owns it; no executor/guest credentials are composed.</summary>
     public NativeAgentTransport CreateProposalTransport(int inputContextTokens, string? sessionUuid) =>
         new(_backendBaseAddress, Auth, inputContextTokens, sessionUuid, compactionMode: Preferences.Normalize().CompactionMode);
+
+    /// <summary>Microsoft.Extensions.AI entry point for a chat surface that needs only model I/O.</summary>
+    public Microsoft.Extensions.AI.IChatClient CreateProposalChatClient(int inputContextTokens, string? sessionUuid) =>
+        CreateProposalTransport(inputContextTokens, sessionUuid)
+            .AsChatClient(DesktopPreferences.DefaultModel, AgentMode.Plan);
 
     /// <summary>
     /// Composes a conversation adapter, and thereby decides execution availability.

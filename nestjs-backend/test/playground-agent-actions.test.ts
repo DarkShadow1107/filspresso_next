@@ -220,7 +220,7 @@ test("server date is a local clock result with no approval and no tool dispatch 
 	await assert.rejects(state.service.execute(42, action.actionId, { approved: true, sandboxId, call }), ConflictException);
 	// The clock tool never reaches a broker tool endpoint; even retries only re-verify ownership.
 	assert.ok(state.calls.length > 0 && state.calls.every(entry => entry === `GET /sandboxes/${sandboxId}`));
-	assert.equal(state.calls.some(entry => entry.startsWith("PUT") || entry.startsWith("DELETE") || entry === "COMMAND"), false);
+	assert.equal(state.calls.some(entry => /^(?:PUT|DELETE|COMMAND)/.test(entry)), false);
 }));
 
 test("workspace listing is a bounded read-only broker action", async () => enabled(async () => {
@@ -230,6 +230,33 @@ test("workspace listing is a bounded read-only broker action", async () => enabl
 	const result = await state.service.execute(42, action.actionId, { approved: true, sandboxId, call });
 	assert.equal(result.executed, true); assert.match(JSON.stringify(result), /main.py/);
 	assert.equal(state.calls.some(value => value === "GET /sandboxes/00000000-0000-4000-8000-000000000042/files"), true);
+}));
+
+test("workspace listing pages through the complete sorted file tree", async () => enabled(async () => {
+	const state = setup();
+	const files = Array.from({ length: 100 }, (_, index) => `src/file-${String(index).padStart(3, "0")}.ts`);
+	state.broker.request = async (_account, _method, path) => path.endsWith("/files") ? { files } : { id: sandboxId, location: "hosted-docker", policyVersion: 2 };
+	const call: AgentCall = { id: "files_page", name: "list_files", arguments: '{"offset":40}' };
+	const action = await state.prepare(call);
+	const result = await state.service.execute(42, action.actionId, { approved: true, sandboxId, call });
+	const page = JSON.parse(result.result.stdout) as { files: string[]; offset: number; total: number; nextOffset: number | null };
+	assert.deepEqual(page.files, files.slice(40, 80)); assert.equal(page.offset, 40); assert.equal(page.total, 100); assert.equal(page.nextOffset, 80);
+	assert.throws(() => executableCall({ ...call, arguments: '{"offset":4001}' }, "plan"));
+}));
+
+test("large workspace files are read in bounded, repeatable chunks", async () => enabled(async () => {
+	const state = setup(); const text = "a".repeat(20_000);
+	state.broker.request = async (_account, _method, path) => path.includes("/file?") ? { path: "src/main.py", text } : { id: sandboxId, location: "hosted-docker", policyVersion: 2 };
+	const firstCall: AgentCall = { id: "read_chunk_1", name: "read_file", arguments: '{"path":"src/main.py"}' };
+	const first = await state.prepare(firstCall);
+	const firstResult = await state.service.execute(42, first.actionId, { approved: true, sandboxId, call: firstCall });
+	assert.ok(firstResult.result.stdout.startsWith("a".repeat(12_000)));
+	assert.match(firstResult.result.stdout, /"offset":12000/);
+	const secondCall: AgentCall = { id: "read_chunk_2", name: "read_file", arguments: '{"path":"src/main.py","offset":12000}' };
+	const second = await state.prepare(secondCall);
+	const secondResult = await state.service.execute(42, second.actionId, { approved: true, sandboxId, call: secondCall });
+	assert.equal(secondResult.result.stdout, "a".repeat(8_000));
+	assert.throws(() => executableCall({ ...secondCall, arguments: '{"path":"src/main.py","offset":262145}' }, "plan"));
 }));
 
 test("workspace listing and account documents stay account scoped; document writes/deletes require approval", async () => enabled(async () => {

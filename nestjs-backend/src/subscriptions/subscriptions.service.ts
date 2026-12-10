@@ -14,9 +14,58 @@ export const SUBSCRIPTION_PRICES: Record<string, Record<string, number>> = {
   max: { monthly: 279.99, annual: 2699.99 },
   ultimate: { monthly: 599.99, annual: 6299.99 },
 };
-const TIER_LEVELS: Record<string, number> = {
+export const TIER_LEVELS: Record<string, number> = {
   free: 0, basic: 1, plus: 2, pro: 3, max: 4, ultimate: 5,
 };
+
+export type SubscriptionQuoteRequest = {
+  tier: string;
+  billingCycle: string;
+  currentTier?: string;
+};
+
+export type SubscriptionQuote = {
+  tier: string;
+  billingCycle: string;
+  currency: "RON";
+  basePrice: number;
+  loyaltyDiscountPercent: number;
+  loyaltyDiscountAmount: number;
+  annualSavings: number;
+  finalPrice: number;
+  recommendation: string;
+};
+
+export type SubscriptionReconcileRequest = {
+  currentTier: string;
+  targetTier: string;
+};
+
+export type SubscriptionReconcileAction = "upgrade" | "downgrade" | "noop";
+
+export type SubscriptionReconcile = {
+  action: SubscriptionReconcileAction;
+  currentTier: string;
+  targetTier: string;
+  effectiveAt: "immediate" | "next_renewal";
+};
+
+/**
+ * Round half away from zero to `scale` decimals, the way BigDecimal's HALF_UP does.
+ *
+ * Money here is decimal but JavaScript numbers are binary floats, so a value that is
+ * exactly x.xx5 in decimal can land a few ulps below the tie (1.005 * 100 is
+ * 100.49999999999999). Nudging by an epsilon proportional to the value restores the
+ * intended tie before rounding; without it the quote would disagree with the old
+ * Kotlin service by one cent on some prices.
+ */
+export function roundHalfUp(value: number, scale = 2): number {
+  if (!Number.isFinite(value)) return value;
+  const factor = 10 ** scale;
+  const scaled = value * factor;
+  const nudged = scaled + Math.sign(scaled) * Number.EPSILON * Math.abs(scaled);
+  return (Math.sign(nudged) * Math.round(Math.abs(nudged))) / factor;
+}
 
 function normalizeSubscriptionTier(raw: unknown): string {
   const normalized = String(raw || "").trim().toLowerCase();
@@ -69,6 +118,79 @@ export class SubscriptionsService {
         monthly: cycles.monthly ?? 0,
         annual: cycles.annual ?? 0,
       })),
+    };
+  }
+
+  /**
+   * Price one tier for a billing cycle, with the loyalty discount the account has earned.
+   *
+   * This used to be a Spring Boot service. It is here now because the price table already
+   * lives here, and two copies of what a plan costs is how a checkout ends up showing a
+   * different number from the one that is charged. The arithmetic is deliberately the same
+   * as the Kotlin service's BigDecimal code, HALF_UP to two decimals included.
+   */
+  quote(request: SubscriptionQuoteRequest): SubscriptionQuote {
+    const tier = String(request?.tier ?? "").trim().toLowerCase();
+    const billingCycle = String(request?.billingCycle ?? "").trim().toLowerCase();
+    if (!tier || !billingCycle) {
+      throw new BadRequestException({ error: "tier and billingCycle are required" });
+    }
+    const plan = SUBSCRIPTION_PRICES[tier];
+    if (!plan) throw new BadRequestException({ error: "Unsupported tier" });
+
+    const basePrice = billingCycle === "annual" ? plan.annual : plan.monthly;
+    const annualSavings = billingCycle === "annual" && tier !== "free"
+      ? roundHalfUp(plan.monthly * 12 - plan.annual)
+      : 0;
+
+    const currentTier = String(request.currentTier ?? "free").trim().toLowerCase();
+    const loyaltyDiscountPercent = ["max", "ultimate"].includes(currentTier)
+      ? 5
+      : currentTier === "pro" ? 3 : 0;
+    const loyaltyDiscountAmount = roundHalfUp((basePrice * loyaltyDiscountPercent) / 100);
+    const finalPrice = roundHalfUp(basePrice - loyaltyDiscountAmount);
+
+    return {
+      tier,
+      billingCycle,
+      currency: "RON",
+      basePrice: roundHalfUp(basePrice),
+      loyaltyDiscountPercent,
+      loyaltyDiscountAmount,
+      annualSavings,
+      finalPrice,
+      recommendation: billingCycle === "monthly" && tier !== "free"
+        ? "Annual billing yields better value for this tier."
+        : "Current billing cycle is optimal for flexibility.",
+    };
+  }
+
+  /**
+   * Classify a tier change and say when it can take effect.
+   *
+   * Unknown tiers rank as free, matching the Kotlin service: an unrecognised target is a
+   * downgrade from anything paid, and an unrecognised current tier is treated as free.
+   */
+  reconcile(request: SubscriptionReconcileRequest): SubscriptionReconcile {
+    const currentTier = String(request?.currentTier ?? "").trim().toLowerCase();
+    const targetTier = String(request?.targetTier ?? "").trim().toLowerCase();
+    if (!currentTier || !targetTier) {
+      throw new BadRequestException({ error: "currentTier and targetTier are required" });
+    }
+
+    const action: SubscriptionReconcileAction = currentTier === targetTier
+      ? "noop"
+      : currentTier === "free"
+        ? "upgrade"
+        : targetTier === "free"
+          ? "downgrade"
+          : (TIER_LEVELS[targetTier] ?? 0) > (TIER_LEVELS[currentTier] ?? 0) ? "upgrade" : "downgrade";
+
+    return {
+      action,
+      currentTier,
+      targetTier,
+      effectiveAt: action === "upgrade" ? "immediate" : "next_renewal",
     };
   }
 

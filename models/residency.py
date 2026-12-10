@@ -7,15 +7,15 @@ request for a different model LRU-evicts the current one. That has two
 consequences the old per-URL gate could not express:
 
 1. **Requests for different models must be mutually exclusive.** Evicting a model
-   mid-generation destroys the in-flight request's context, so a 230M stream must
-   not be interrupted because someone asked for the 8B.
+   mid-generation destroys the in-flight request's context, so one model's stream
+   must not be interrupted because someone asked for another.
 2. **Requests for the *same* model may run concurrently**, up to that model's slot
-   count. The server is started with ``-np 4``; LFM2.5-230M is allowed 4
-   concurrent users and every other model 1.
+   count. The server is started with ``-np 4``; LFM 3 models default to one
+   concurrent request each and can be raised per model by configuration.
 
 So admission is a two-part rule: one *active model* at a time, with N concurrent
 requests inside it. :class:`GenerationGate` cannot model that because its limit is
-fixed per key, and all nine models now share one key.
+fixed per key, and all chat models now share one key.
 
 Loading is handled asynchronously (the "option b" flow). ``POST /models/load`` on
 the router returns in ~50 ms, so a request for a model that is not resident is
@@ -43,8 +43,8 @@ def router_model_id(model_name: str) -> str:
     """Map a GGUF filename to the router's model id.
 
     The router identifies a model by its *preset name*, which is the filename
-    without the .gguf suffix: "LFM2.5-230M-Q4_K_M.gguf" is addressed as
-    "LFM2.5-230M-Q4_K_M". Sending the filename gets a 404 "File Not Found" from
+    without the .gguf suffix: "LFM3-1.7B-Q4_K_M.gguf" is addressed as
+    "LFM3-1.7B-Q4_K_M". Sending the filename gets a 404 "File Not Found" from
     POST /models/load and a routing miss on chat completions.
     """
     name = (model_name or "").strip()
@@ -95,10 +95,9 @@ def _int_env(name: str, default: int) -> int:
     return value if value >= 1 else default
 
 
-# Measured on this host: slot-level latency is ~0.2-0.8s, so 4 slots genuinely
-# serve 4 users. Bigger models are slower per token, so 1 slot each.
+# One slot per LFM 3 model by default. The server has four slots, but a single
+# 256K-context model already consumes most of the GPU memory budget.
 DEFAULT_MODEL_CONCURRENCY: Dict[str, int] = {}
-DEFAULT_230M_MODEL = "LFM2.5-230M-Q4_K_M.gguf"
 
 
 def concurrency_for_model(model_name: str) -> int:
@@ -106,7 +105,7 @@ def concurrency_for_model(model_name: str) -> int:
 
     Overridable per model via ``AI_MODEL_CONCURRENCY_<KEY>`` where <KEY> is the
     model filename with non-alphanumerics replaced by underscores, e.g.
-    ``AI_MODEL_CONCURRENCY_LFM2_5_230M_Q4_K_M_GGUF=4``.
+    ``AI_MODEL_CONCURRENCY_LFM3_1_7B_Q4_K_M_GGUF=1``.
     """
     slug = "".join(ch if ch.isalnum() else "_" for ch in model_name).upper()
     override = os.getenv("AI_MODEL_CONCURRENCY_%s" % slug)
@@ -117,11 +116,7 @@ def concurrency_for_model(model_name: str) -> int:
                 return value
         except (TypeError, ValueError):
             pass
-
-    default_small = _int_env("AI_MODEL_CONCURRENCY_DEFAULT_SMALL", 4)
-    default_large = _int_env("AI_MODEL_CONCURRENCY_DEFAULT_LARGE", 1)
-    fast = os.getenv("AI_FAST_MODEL", DEFAULT_230M_MODEL).strip()
-    return default_small if model_name == fast else default_large
+    return _int_env("AI_MODEL_CONCURRENCY_DEFAULT", 1)
 
 
 # Rough load times measured on this host, used only to seed the progress estimate
@@ -139,7 +134,6 @@ DEFAULT_LOAD_ESTIMATE_LARGE = 45.0
 # The LFM 3 multimodals carry a separate mmproj and take longer to initialise
 # their vision/audio graphs than the plain 1.7B text model.
 DEFAULT_LOAD_ESTIMATES: Dict[str, float] = {
-    "LFM2.5-230M-Q4_K_M.gguf": 15.0,
     "LFM3-1.7B-Q4_K_M.gguf": 35.0,
     "LFM3-VL-2B-Q4_K_M.gguf": 45.0,
     "LFM3-Audio-2B-Q4_K_M.gguf": 45.0,
@@ -185,12 +179,7 @@ def estimated_load_seconds(model_name: str) -> float:
     known = DEFAULT_LOAD_ESTIMATES.get(model_name)
     if known is not None:
         return known
-    fast = os.getenv("AI_FAST_MODEL", DEFAULT_230M_MODEL).strip()
-    return (
-        DEFAULT_LOAD_ESTIMATE_SMALL
-        if model_name == fast
-        else DEFAULT_LOAD_ESTIMATE_LARGE
-    )
+    return DEFAULT_LOAD_ESTIMATE_LARGE
 
 
 class ModelResidencyCoordinator:

@@ -10,7 +10,7 @@ const sections = [
 			<>
 				<p>
 					Kafelot is an AI-powered coffee assistant built into the Filspresso platform. It uses a lightweight language
-					model stack (MiniLM, LFM, Gemma, and eligible vision GGUF models) to answer questions about coffee, suggest
+					model stack (MiniLM embeddings plus the LFM 3 text, vision and audio GGUF models) to answer questions about coffee, suggest
 					Nespresso capsules based on your taste preferences, and, for Ultimate subscribers, explore molecular
 					structures of coffee-related compounds.
 				</p>
@@ -151,6 +151,69 @@ const sections = [
 		),
 	},
 	{
+		id: "gdpr",
+		title: "GDPR & Data Protection",
+		content: (
+			<>
+				<p>
+					For the purposes of the EU General Data Protection Regulation (Regulation (EU) 2016/679, the{" "}
+					<strong>GDPR</strong>), <strong>Filspresso</strong> is the <strong>controller</strong> of the personal data
+					processed through Kafelot. You can contact us at{" "}
+					<a href="mailto:privacy@filspresso.com">privacy@filspresso.com</a>.
+				</p>
+				<p>We process Kafelot data on the following legal bases:</p>
+				<ul>
+					<li>
+						<strong>Performance of a contract</strong> (Art. 6(1)(b)) — to generate the responses you ask for, operate
+						your account and provide the subscription features you use.
+					</li>
+					<li>
+						<strong>Legitimate interests</strong> (Art. 6(1)(f)) — to secure Kafelot, enforce prompt limits, prevent
+						abuse (including the IP address and User-Agent records kept for anonymous sessions), and improve
+						reliability and safety. We balance these interests against your rights, and you may object.
+					</li>
+					<li>
+						<strong>Consent</strong> (Art. 6(1)(a)) — where a specific feature or optional communication asks for it.
+						You can withdraw consent at any time.
+					</li>
+					<li>
+						<strong>Legal obligation</strong> (Art. 6(1)(c)) — where we must retain or disclose information by law.
+					</li>
+				</ul>
+				<p>
+					Some of our service providers or their infrastructure may be located outside the European Economic Area
+					(EEA). Where personal data is transferred outside the EEA, we use a lawful transfer mechanism required by
+					the GDPR and apply appropriate safeguards. Details are available at{" "}
+					<a href="mailto:privacy@filspresso.com">privacy@filspresso.com</a>.
+				</p>
+				<p>
+					You have the rights described in the GDPR, including access, correction, erasure, restriction, portability,
+					objection, withdrawal of consent, and the right not to be subject to solely automated decisions with legal
+					or similarly significant effects. To exercise them, contact{" "}
+					<a href="mailto:privacy@filspresso.com">privacy@filspresso.com</a>. We may need to verify your identity and
+					will respond within 30 days, unless the law allows an extension for complex requests.
+				</p>
+				<p>
+					You also have the right to lodge a complaint with a supervisory authority in the EU Member State where you
+					live or work, or where the alleged infringement occurred. Given that our Terms are governed by Romanian
+					law, the Romanian authority is the{" "}
+					<strong>National Supervisory Authority for Personal Data Processing (ANSPDCP)</strong> (
+					<a href="https://www.anspdcp.ro" target="_blank" rel="noopener noreferrer">
+						anspdcp.ro
+					</a>
+					), but you may complain to any competent authority.
+				</p>
+				<p>
+					Where the GDPR requires a Data Protection Officer or an EU representative, their details will be published
+					in the main Privacy Policy and are available on request. For the full picture, see our{" "}
+					<Link href="/privacy-policy">Privacy Policy</Link> and{" "}
+					<Link href="/terms-and-conditions">Terms and Conditions</Link>. Kafelot-specific retention is described in{" "}
+					<a href="#data-retention">Data Retention</a> below.
+				</p>
+			</>
+		),
+	},
+	{
 		id: "data-retention",
 		title: "Data Retention",
 		content: (
@@ -230,7 +293,7 @@ const sections = [
 					updated policy.
 				</p>
 				<p>
-					<em>Last updated: March 11, 2026</em>
+					<em>Last updated: December 10, 2026</em>
 				</p>
 			</>
 		),

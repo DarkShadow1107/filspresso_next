@@ -4,7 +4,9 @@ import path from "node:path";
 import { BillingService } from "../billing/billing.service";
 import { AddonsService } from "../billing/addons.service";
 import { canUseSpectre } from "../billing/tier-allowance";
+import { fetchBounded } from "../common/utils/httpClient";
 import { desktopModelAccess } from "./desktop-policy";
+import { isAgentWorkspacePath } from "./playground-workspace-path";
 
 type PreparedContext = {
 	name: string; kind: string; text: string; size: number; sourceUrl?: string; warnings: string[];
@@ -12,6 +14,13 @@ type PreparedContext = {
 };
 const VISION = "lfm3_vl_2b_q4_k_m";
 const AUDIO_KEY = "lfm3_audio_2b_q4_k_m";
+const PROJECT_FILES = 1000;
+const PROJECT_FILE_BYTES = 256 * 1024;
+const PROJECT_TOTAL_BYTES = 30 * 1024 * 1024;
+const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+
+export type StagedGithubFile = { path: string; contentBase64: string; bytes: number };
+export type StagedGithubProject = { repository: string; files: StagedGithubFile[]; bytes: number; skippedFiles: number };
 
 export function modelsForAttachment(name: string): string[] {
 	const suffix = path.extname(name).toLowerCase();
@@ -43,6 +52,55 @@ export class PlaygroundContextService {
 		await this.authorize(accountId, []);
 		const result = await this.process("github", JSON.stringify({ url: url.trim() }), { "Content-Type": "application/json" }, signal);
 		return { ...result, usage: undefined };
+	}
+
+	/** Fetches only bounded repository data from the internal AI service. This method is
+	 * called by the explicit sandbox-import route; the returned files are never sent to the
+	 * browser or inserted into an agent prompt. */
+	async githubProjectFiles(accountId: number, url: string, signal?: AbortSignal): Promise<StagedGithubProject> {
+		if (!/^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}\/?$/i.test(url.trim()))
+			throw new BadRequestException("Enter a GitHub URL such as https://github.com/owner/project.");
+		await this.authorize(accountId, []);
+		const host = (process.env.PYTHON_AI_HOST || "http://ai:5000").replace(/\/+$/, "");
+		try {
+			const response = await fetchBounded(`${host}/api/playground/context/github/project`, {
+				method: "POST", headers: { "Content-Type": "application/json", ...(process.env.AI_SERVICE_KEY ? { "x-ai-service-key": process.env.AI_SERVICE_KEY } : {}) },
+				body: JSON.stringify({ url: url.trim() }), signal, timeoutMs: 90_000, maxBytes: 48 * 1024 * 1024, redirect: "error",
+			});
+			const raw: unknown = await response.json();
+			if (!response.ok) {
+				const message = object(raw) && typeof raw.message === "string" ? raw.message.slice(0, 300) : "The GitHub project could not be staged.";
+				throw new HttpException({ error: "GITHUB_PROJECT_REFUSED", message }, response.status);
+			}
+			if (!object(raw) || typeof raw.repository !== "string" || !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}$/.test(raw.repository) ||
+				!Array.isArray(raw.files) || raw.files.length < 1 || raw.files.length > PROJECT_FILES ||
+				!Number.isSafeInteger(raw.bytes) || Number(raw.bytes) < 1 || Number(raw.bytes) > PROJECT_TOTAL_BYTES ||
+				!Number.isSafeInteger(raw.skippedFiles) || Number(raw.skippedFiles) < 0 || Number(raw.skippedFiles) > 4000)
+				throw new Error("Invalid GitHub staging response.");
+			let total = 0;
+			const seen = new Set<string>();
+			const files = raw.files.map((item): StagedGithubFile => {
+				if (!object(item) || typeof item.path !== "string" || !isAgentWorkspacePath(item.path) || item.path.split("/").length > 16 ||
+					typeof item.contentBase64 !== "string" || item.contentBase64.length > 349_528 ||
+					!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(item.contentBase64) ||
+					!Number.isSafeInteger(item.bytes) || Number(item.bytes) < 0 || Number(item.bytes) > PROJECT_FILE_BYTES)
+					throw new Error("Invalid staged repository file.");
+				const bytes = Buffer.from(item.contentBase64, "base64");
+				if (bytes.length !== item.bytes || bytes.toString("base64") !== item.contentBase64 || bytes.includes(0) ||
+					!Buffer.from(bytes.toString("utf8"), "utf8").equals(bytes)) throw new Error("Invalid staged repository text.");
+				const key = item.path.toLowerCase();
+				if ([...seen].some(other => other === key || other.startsWith(key + "/") || key.startsWith(other + "/")))
+					throw new Error("Staged repository paths are ambiguous.");
+				seen.add(key); total += bytes.length;
+				if (total > PROJECT_TOTAL_BYTES) throw new Error("Staged repository exceeds the supported size.");
+				return { path: item.path, contentBase64: item.contentBase64, bytes: bytes.length };
+			});
+			if (total !== raw.bytes) throw new Error("Staged repository byte count did not match.");
+			return { repository: raw.repository, files, bytes: total, skippedFiles: raw.skippedFiles as number };
+		} catch (error) {
+			if (error instanceof HttpException) throw error;
+			throw new ServiceUnavailableException({ error: "GITHUB_PROJECT_UNAVAILABLE", message: "The repository could not be validated or staged. No prompt excerpt was sent." });
+		}
 	}
 
 	private async authorize(accountId: number, models: string[]) {

@@ -38,7 +38,7 @@ function adapters(): string[] {
 describe("Phase 7: no unbounded outbound call", () => {
   it("every integrations adapter bounds its requests", () => {
     const list = adapters();
-    assert.ok(list.length >= 4, `expected the four adapters, found ${list.length}`);
+    assert.ok(list.length >= 3, `expected the Rust, Java and Go adapters, found ${list.length}`);
     for (const rel of list) {
       const src = readFileSync(path.join(INTEGRATIONS, rel), "utf8");
       // Either the shared client or its own AbortController counts as bounded; what must

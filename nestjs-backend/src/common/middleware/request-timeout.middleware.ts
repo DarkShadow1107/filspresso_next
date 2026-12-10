@@ -6,7 +6,8 @@ export function createRequestTimeoutMiddleware(timeoutMs: number) {
 		const request = req as RequestWithId;
 		// Source analysis and native model loads share the clients' bounded 16-minute
 		// budget. The ordinary API deadline would cut off legitimate media work.
-		const longRunning = ["/api/playground/context/file", "/api/playground/context/github", "/api/desktop/chat/stream", "/api/playground/chat/stream"].includes(req.path);
+		const longRunning = ["/api/playground/context/file", "/api/playground/context/github", "/api/desktop/chat/stream", "/api/playground/chat/stream"].includes(req.path) ||
+			/^\/api\/playground\/sandbox\/[0-9a-f-]+\/project\/github$/.test(req.path);
 		const execution = /^\/api\/playground\/sandbox\/[0-9a-f-]+\/run$/.test(req.path);
 		const agent = ["/api/playground/agent/turn", "/api/desktop/agent/turn"].includes(req.path);
 		const timeout = setTimeout(() => {

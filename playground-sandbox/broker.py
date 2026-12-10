@@ -6,10 +6,13 @@ the workload never receives its socket, network, secrets or host bind mounts.
 from __future__ import annotations
 
 import contextlib
+import base64
 import hmac
 import json
 import os
 import re
+import socket
+import struct
 import threading
 import time
 import uuid
@@ -20,10 +23,14 @@ from docker.errors import DockerException, NotFound
 from docker.types import LogConfig, Ulimit
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
 LABEL = "filspresso.playground.sandbox"
 MAX_FILE = 256 * 1024
+MAX_PROJECT_FILES = 1000
+MAX_PROJECT_BYTES = 30 * 1024 * 1024
+MAX_LISTED_FILES = 4000
+MAX_PROJECT_REQUEST = 48 * 1024 * 1024
 MAX_OUTPUT = 1024 * 1024
 MAX_WORKSPACES = 8
 IDLE_SECONDS = 15 * 60
@@ -252,8 +259,17 @@ async def authorize(request: Request, call_next):
     if len(key) < 32 or not hmac.compare_digest(presented, key) or not re.fullmatch(r"[1-9][0-9]{0,18}", owner):
         return JSONResponse({"message": "Sandbox service credential required"}, status_code=401)
     request.state.owner = owner
-    if int(request.headers.get("content-length", "0") or "0") > 512 * 1024:
+    project_import = request.method == "POST" and re.fullmatch(r"/sandboxes/[0-9a-f-]{36}/project", request.url.path)
+    body_limit = MAX_PROJECT_REQUEST if project_import else 512 * 1024
+    raw_length = request.headers.get("content-length", "0") or "0"
+    try:
+        declared_length = int(raw_length)
+    except ValueError:
+        return JSONResponse({"message": "Invalid request length"}, status_code=400)
+    if declared_length > body_limit:
         return JSONResponse({"message": "Sandbox request is too large"}, status_code=413)
+    if request.method in {"POST", "PUT", "PATCH"} and request.headers.get("transfer-encoding") and "content-length" not in request.headers:
+        return JSONResponse({"message": "Content-Length is required for sandbox requests"}, status_code=411)
     try:
         return await call_next(request)
     except DockerException:
@@ -266,11 +282,139 @@ class FileBody(BaseModel):
     text: str = Field(max_length=MAX_FILE)
 
 
+class ProjectFileBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    path: StrictStr = Field(max_length=240)
+    contentBase64: StrictStr = Field(max_length=((MAX_FILE + 2) // 3) * 4)
+    bytes: StrictInt = Field(ge=0, le=MAX_FILE)
+
+
+class ProjectBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    files: list[ProjectFileBody] = Field(min_length=1, max_length=MAX_PROJECT_FILES)
+    totalBytes: StrictInt = Field(ge=1, le=MAX_PROJECT_BYTES)
+
+
 class RunBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     command: str = Field(min_length=1, max_length=4000)
     approved: StrictBool = False
     timeoutSeconds: int = Field(default=30, ge=1, le=60)
+
+
+def safe_project_path(value: str) -> str:
+    path = safe_path(value)
+    if len(path.split("/")) > 16 or any(re.search(r"[\x7f-\x9f:*?\"<>|]", part) or re.search(r"[ .]$", part) for part in path.split("/")):
+        raise HTTPException(400, "Repository contains an unsupported file path")
+    for part in path.split("/"):
+        stem = part.split(".", 1)[0].strip().upper()
+        if re.fullmatch(r"(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])", stem):
+            raise HTTPException(400, "Repository contains an unsupported file path")
+    return path
+
+
+def validate_project(body: ProjectBody) -> tuple[list[tuple[str, bytes]], int]:
+    files: list[tuple[str, bytes]] = []
+    seen: set[str] = set()
+    total = 0
+    for item in body.files:
+        path = safe_project_path(item.path)
+        key = path.casefold()
+        if any(other == key or other.startswith(key + "/") or key.startswith(other + "/") for other in seen):
+            raise HTTPException(400, "Repository contains duplicate or ambiguous file paths")
+        try:
+            data = base64.b64decode(item.contentBase64, validate=True)
+        except (ValueError, base64.binascii.Error):
+            raise HTTPException(400, "Repository contains invalid file data") from None
+        if base64.b64encode(data).decode("ascii") != item.contentBase64 or len(data) != item.bytes or len(data) > MAX_FILE or b"\x00" in data:
+            raise HTTPException(400, "Repository file size or encoding did not match")
+        try:
+            data.decode("utf-8", errors="strict")
+        except UnicodeDecodeError:
+            raise HTTPException(400, "Repository contains non-UTF-8 data") from None
+        seen.add(key)
+        total += len(data)
+        if total > MAX_PROJECT_BYTES:
+            raise HTTPException(413, "Repository exceeds the 30 MiB sandbox import limit")
+        files.append((path, data))
+    if total != body.totalBytes:
+        raise HTTPException(400, "Repository total byte count did not match")
+    return files, total
+
+
+PROJECT_WRITE_SCRIPT = r"""
+import os,stat,struct,sys,uuid
+def exact(size):
+ data=bytearray()
+ while len(data)<size:
+  chunk=sys.stdin.buffer.read(size-len(data))
+  if not chunk: raise ValueError("truncated import")
+  data.extend(chunk)
+ return bytes(data)
+count=int(sys.argv[1]); expected=int(sys.argv[2]); total=0
+for _ in range(count):
+ path_size,size=struct.unpack("!II",exact(8))
+ if not 1<=path_size<=960 or size>262144: raise ValueError("invalid file frame")
+ path=exact(path_size).decode("utf-8","strict")
+ parts=path.split("/")
+ if len(path)>240 or len(parts)>16 or any(not p or p in (".","..") or "\\" in p or any(ord(c)<32 or 127<=ord(c)<=159 for c in p) for p in parts): raise ValueError("invalid path")
+ data=exact(size)
+ if b"\0" in data: raise ValueError("binary file")
+ data.decode("utf-8","strict")
+ fd=os.open("/workspace",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+ temporary=".import-"+uuid.uuid4().hex
+ try:
+  for part in parts[:-1]:
+   try: os.mkdir(part,mode=0o700,dir_fd=fd)
+   except FileExistsError: pass
+   child=os.open(part,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=fd)
+   os.close(fd); fd=child
+  try:
+   existing=os.stat(parts[-1],dir_fd=fd,follow_symlinks=False)
+   if not stat.S_ISREG(existing.st_mode): raise ValueError("destination is not regular")
+  except FileNotFoundError: pass
+  target=os.open(temporary,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=fd)
+  try:
+   with os.fdopen(target,"wb") as output: output.write(data)
+   os.replace(temporary,parts[-1],src_dir_fd=fd,dst_dir_fd=fd)
+  finally:
+   try: os.unlink(temporary,dir_fd=fd)
+   except FileNotFoundError: pass
+ finally: os.close(fd)
+ total+=size
+if total!=expected or sys.stdin.buffer.read(1): raise ValueError("import byte count did not match")
+print("repository-import-complete")
+"""
+
+
+def write_project_files(container, files: list[tuple[str, bytes]], total: int) -> None:
+    execution = engine().api.exec_create(
+        container.id, ["python3", "-I", "-c", PROJECT_WRITE_SCRIPT, str(len(files)), str(total)],
+        user="10001:10001", stdin=True,
+    )
+    connection = engine().api.exec_start(execution["Id"], socket=True)
+    sock = getattr(connection, "_sock", connection)
+    try:
+        sock.settimeout(120)
+        for path, data in files:
+            encoded_path = path.encode("utf-8")
+            sock.sendall(struct.pack("!II", len(encoded_path), len(data)) + encoded_path + data)
+        sock.shutdown(socket.SHUT_WR)
+        received = 0
+        while True:
+            chunk = connection.read(4096)
+            if not chunk:
+                break
+            received += len(chunk)
+            if received > 64 * 1024:
+                raise HTTPException(503, "Repository import output exceeded its limit")
+    except OSError as error:
+        raise HTTPException(503, "Repository import timed out") from error
+    finally:
+        connection.close()
+    result = engine().api.exec_inspect(execution["Id"])
+    if result["Running"] or result["ExitCode"] != 0:
+        raise HTTPException(503, "Repository import failed inside the isolated workspace")
 
 
 @app.get("/health")
@@ -378,13 +522,36 @@ finally:
     return {"path": path, "bytes": len(data)}
 
 
+@app.post("/sandboxes/{identity}/project")
+def import_project(identity: str, request: Request, body: ProjectBody):
+    identity = sandbox_id(identity)
+    files, total = validate_project(body)
+    container = owned(request, identity)
+    started = False
+    try:
+        with operation(identity):
+            code, _ = container.exec_run(
+                ["python3", "-I", "-c", "import os,sys;sys.exit(0 if not os.listdir('/workspace') else 3)"],
+                user="10001:10001",
+            )
+            if code != 0:
+                raise HTTPException(409, "Repository staging requires an empty workspace")
+            started = True
+            write_project_files(container, files, total)
+    except Exception:
+        if started:
+            remove(container)
+        raise
+    return {"sandboxId": identity, "files": len(files), "bytes": total, "staged": True}
+
+
 @app.get("/sandboxes/{identity}/files")
 def files(identity: str, request: Request):
     container = owned(request, identity)
-    script = "import os,json,itertools; print(json.dumps(list(itertools.islice((os.path.relpath(os.path.join(p,n),'/workspace') for p,ds,ns in os.walk('/workspace',followlinks=False) for n in ns),1000))))"
+    script = f"import os,json,sys; paths=sorted(os.path.relpath(os.path.join(p,n),'/workspace') for p,ds,ns in os.walk('/workspace',followlinks=False) for n in ns); sys.exit(3) if len(paths)>{MAX_LISTED_FILES} else print(json.dumps(paths,ensure_ascii=False))"
     with operation(identity):
         code, output = container.exec_run(["python3", "-I", "-c", script], user="10001:10001")
-    if code != 0 or len(output) > 512_000:
+    if code != 0 or len(output) > 5 * 1024 * 1024:
         raise HTTPException(503, "Could not list workspace files")
     return {"files": json.loads(output)}
 

@@ -8,8 +8,7 @@
  * ## How usage consumes the allowance
  *
  * Usage consumes the model's resolved rate. LFM 3 has no subscriber discount, so paid
- * Kafelot accounts pay the same API rates as free accounts; the Free-only LFM 2.5 230M
- * retains its historical discount. For example, on 1.7B requests at or below 128K input,
+ * Kafelot accounts pay the same API rates as free accounts. For example, on 1.7B requests at or below 128K input,
  * the rates are 15 RON per 1M input tokens and 60 RON per 1M output tokens. A 15 RON Basic
  * allowance therefore covers at most 1M input tokens when split across short-context
  * requests, or 250k output tokens. Mixed usage consumes the same pot at both rates, and

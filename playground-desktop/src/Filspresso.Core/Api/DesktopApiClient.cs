@@ -842,6 +842,49 @@ public class DesktopApiClient : IDisposable
         error is HttpRequestException or IOException or JsonException ||
         (error is OperationCanceledException && !caller.IsCancellationRequested);
 
+    /// <summary>System-wide product notices, in server order. Read-only.</summary>
+    public async Task<ApiResult<IReadOnlyList<ProductNotice>>> GetNoticesAsync(string accessToken, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(accessToken);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        using var request = new HttpRequestMessage(HttpMethod.Get, "api/playground/notices");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+        try
+        {
+            using var response = await _sourcesHttp.SendAsync(request, timeout.Token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                var code = await ReadErrorCodeAsync(response, timeout.Token).ConfigureAwait(false);
+                return ApiResult<IReadOnlyList<ProductNotice>>.Failure(
+                    MapRefusal((int)response.StatusCode, code),
+                    "Notices are unavailable right now.",
+                    (int)response.StatusCode);
+            }
+            await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+            using var document = await JsonDocument.ParseAsync(stream, cancellationToken: timeout.Token).ConfigureAwait(false);
+            var notices = new List<ProductNotice>();
+            if (document.RootElement.ValueKind == JsonValueKind.Object &&
+                document.RootElement.TryGetProperty("notices", out var rows) && rows.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var row in rows.EnumerateArray())
+                {
+                    try
+                    {
+                        var notice = row.Deserialize<ProductNotice>();
+                        if (notice?.IsValid == true) notices.Add(notice);
+                    }
+                    catch (JsonException) { }
+                }
+            }
+            return ApiResult<IReadOnlyList<ProductNotice>>.Success(notices);
+        }
+        catch (Exception error) when (IsTransportError(error, cancellationToken))
+        {
+            return ApiResult<IReadOnlyList<ProductNotice>>.Failure(ApiError.Unexpected, "Notices are unavailable right now. Please retry.", 0);
+        }
+    }
+
     /// <summary>
     /// The account's server-saved conversations, newest first.
     /// </summary>

@@ -29,6 +29,7 @@ function setup() {
 			posts.push({ path, method, body: raw });
 			if (path.endsWith("/capabilities")) return { version: 1, enabled: true, protocol: "actions-v1", location: "hosted-docker" };
 			if (path === "/api/playground/sandbox") return { ...sandbox };
+			if (path.endsWith("/project/github")) return { version: 1, sandboxId, repository: "owner/project", files: 12, bytes: 1234, skippedFiles: 3, staged: true };
 			if (method === "DELETE") return { stopped: true };
 			const body = raw as { call: NativeCall; approved: boolean };
 			if (path === "/api/playground/agent/actions") {
@@ -137,6 +138,33 @@ test("rendering exposes explicit controls but no startup request, automatic exec
 	const html = renderToStaticMarkup(<PlaygroundAgentWorkspace context={context} />);
 	assert.equal(calls, 0); assert.match(html, /Check availability to see whether/); assert.match(html, /<button[^>]*type="submit"[^>]*disabled=""/);
 	assert.doesNotMatch(html, /<script|onclick=/i); assert.match(html, /Tool settings can allow, ask for, or deny/);
+});
+
+test("repository staging needs a separate explicit confirmation and never sends source files to a model turn", async () => {
+	const state = setup();
+	await assert.rejects(state.workspace.stageGithubRepository("https://github.com/owner/project", false));
+	assert.deepEqual(state.posts, []);
+	const staged = await state.workspace.stageGithubRepository("https://github.com/owner/project", true);
+	assert.deepEqual(staged, { repository: "owner/project", files: 12, bytes: 1234, skippedFiles: 3 });
+	const request = state.posts.find(post => post.path.endsWith("/project/github"));
+	assert.deepEqual(request?.body, { url: "https://github.com/owner/project", confirmed: true });
+	assert.equal(state.posts.some(post => post.path.includes("/agent/turn")), false);
+	assert.equal(state.workspace.getSnapshot().workspace?.id, sandboxId);
+	assert.equal(state.workspace.getSnapshot().requiresReset, false);
+	await state.workspace.stop();
+});
+
+test("an unconfirmed repository import quarantines the workspace and is never retried", async () => {
+	const state = setup(); await state.workspace.check(); await state.workspace.startSandbox();
+	const json = state.io.json; let attempts = 0;
+	state.io.json = async (...args) => {
+		if (args[0].endsWith("/project/github")) { attempts++; throw new Error("Lost repository import receipt"); }
+		return json(...args);
+	};
+	await assert.rejects(state.workspace.stageGithubRepository("https://github.com/owner/project", true));
+	assert.equal(attempts, 1); assert.equal(state.workspace.getSnapshot().requiresReset, true);
+	await assert.rejects(state.workspace.stageGithubRepository("https://github.com/owner/project", true));
+	assert.equal(attempts, 1); await state.workspace.stop();
 });
 
 test("server date accepts the server's read-only challenge and respects ask-first permission", async () => {
@@ -315,6 +343,7 @@ test("hosted follow-ups retain complete conversation turns and a queued message 
 	state.io.turn = async request => { requests.push(request); return requests.length === 1 ? pending.promise : response(); };
 	await state.workspace.check(); await state.workspace.startSandbox(); const running = state.workspace.run(context, "build", "Initial request");
 	assert.equal(state.workspace.queueFollowUp(context, "build", "Follow-up request"), true);
+	for (let index = 0; index < 100 && requests.length === 0; index++) await new Promise(resolve => setTimeout(resolve, 5));
 	assert.equal(state.workspace.queueFollowUp(context, "build", "Overwrite?"), false); assert.equal(requests.length, 1);
 	pending.resolve(response()); await running;
 	assert.equal(requests.length, 2); assert.equal(requests[1].conversation?.[0].message, "Initial request");

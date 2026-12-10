@@ -10,7 +10,7 @@ from models import playground_agent as agent
 from models.tanka import TankaModel
 
 FIXTURE = json.loads((Path(__file__).parents[1] / "fixtures" / "playground-agent.json").read_text())
-MODEL = "LFM2.5-230M-Q4_K_M.gguf"
+MODEL = "LFM3-1.7B-Q4_K_M.gguf"
 
 
 def test_ai_container_includes_native_agent_and_question_modules():
@@ -211,7 +211,7 @@ def test_reasoning_level_is_sent_as_bounded_runtime_budget(level, expected):
     asyncio.run(run())
 
 
-def test_lfm_web_search_followup_requests_an_answer_without_retrying_or_parsing_text_as_tools():
+def test_native_agent_completion_uses_auto_tool_choice_for_every_model():
     async def run():
         requests = []
         def respond(request):
@@ -226,15 +226,10 @@ def test_lfm_web_search_followup_requests_an_answer_without_retrying_or_parsing_
                     {"role": "tool", "content": "result"}]
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
             runtime._client = client
-            await runtime.native_agent_completion("LFM2.5-230M-Q4_K_M.gguf", messages, tools, 100, .2)
+            await runtime.native_agent_completion(MODEL, messages, tools, 100, .2)
             await runtime.native_agent_completion("other-model", messages, tools, 100, .2)
-            messages[-2]["tool_calls"][0]["function"]["name"] = "research_web"
-            await runtime.native_agent_completion("LFM2.5-230M-Q4_K_M.gguf", messages, tools, 100, .2)
-            messages[-2]["tool_calls"][0]["function"]["name"] = "fetch_page"
-            await runtime.native_agent_completion("LFM2.5-230M-Q4_K_M.gguf", messages, tools, 100, .2)
-            messages[-2]["tool_calls"][0]["function"]["name"] = "read_file"
-            await runtime.native_agent_completion("LFM2.5-230M-Q4_K_M.gguf", messages, tools, 100, .2)
-        assert [request["tool_choice"] for request in requests] == ["none", "auto", "none", "none", "auto"]
+            await runtime.native_agent_completion(MODEL, messages, tools, 100, .2)
+        assert [request["tool_choice"] for request in requests] == ["auto", "auto", "auto"]
     asyncio.run(run())
 
 
@@ -248,7 +243,7 @@ def test_agent_context_states_the_server_date_without_mutating_client_history():
     assert TankaModel._with_server_date(prepared) == prepared
 
 
-def test_answer_only_search_followup_rejects_an_unexpected_native_tool_call_with_usage():
+def test_native_tool_call_after_tool_result_is_returned_unchanged():
     async def run():
         runtime = TankaModel.__new__(TankaModel)
         runtime._resolve_model_base_url = lambda *_, **__: "http://fixture"
@@ -256,9 +251,8 @@ def test_answer_only_search_followup_rejects_an_unexpected_native_tool_call_with
         messages = [{"role": "assistant", "tool_calls": [{"function": {"name": "web_search"}}]}, {"role": "tool", "content": "result"}]
         async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=FIXTURE["native"]))) as client:
             runtime._client = client
-            with pytest.raises(agent.AgentError) as error:
-                await runtime.native_agent_completion("LFM2.5-230M-Q4_K_M.gguf", messages, [{"type": "function"}], 100, .2)
-        assert error.value.code == "INVALID_AGENT_RESPONSE" and error.value.usage == FIXTURE["native"]["usage"]
+            reply = await runtime.native_agent_completion(MODEL, messages, [{"type": "function"}], 100, .2)
+        assert reply["choices"][0]["message"]["tool_calls"] == FIXTURE["native"]["choices"][0]["message"]["tool_calls"]
     asyncio.run(run())
 
 

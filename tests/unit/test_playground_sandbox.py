@@ -1,4 +1,5 @@
 import importlib.util
+import base64
 import pathlib
 import sys
 import concurrent.futures
@@ -20,6 +21,71 @@ spec.loader.exec_module(broker)
 def test_workspace_paths_are_relative_and_bounded(path):
     with pytest.raises(HTTPException):
         broker.safe_path(path)
+
+
+def project_body(path="src/main.py", text=b"print(42)\n"):
+    return broker.ProjectBody(files=[{"path": path, "contentBase64": base64.b64encode(text).decode("ascii"), "bytes": len(text)}], totalBytes=len(text))
+
+
+def test_project_manifest_is_portable_bounded_and_exactly_encoded():
+    valid = project_body()
+    files, total = broker.validate_project(valid)
+    assert files == [("src/main.py", b"print(42)\n")] and total == len(b"print(42)\n")
+    for path in ["../outside", "CON.txt", "bad:name.txt", "trailing./name"]:
+        with pytest.raises(HTTPException):
+            broker.validate_project(project_body(path=path))
+    with pytest.raises(HTTPException):
+        broker.validate_project(broker.ProjectBody(files=[{"path": "a", "contentBase64": "eA==", "bytes": 1}], totalBytes=2))
+    with pytest.raises(HTTPException):
+        broker.validate_project(broker.ProjectBody(files=[{"path": "a", "contentBase64": "not-base64", "bytes": 1}], totalBytes=1))
+    with pytest.raises(HTTPException):
+        broker.validate_project(broker.ProjectBody(files=[
+            {"path": "A.txt", "contentBase64": "eA==", "bytes": 1},
+            {"path": "a.txt", "contentBase64": "eA==", "bytes": 1},
+        ], totalBytes=2))
+
+
+def test_project_route_reads_its_json_body_through_the_auth_middleware(monkeypatch):
+    monkeypatch.setenv("PLAYGROUND_SANDBOX_KEY", "test-only-" + "a" * 40)
+    monkeypatch.setattr(broker, "recover", lambda: None)
+    identity = "00000000-0000-4000-8000-000000000042"
+    container = SimpleNamespace(exec_run=lambda *_args, **_kwargs: (0, b""))
+    monkeypatch.setattr(broker, "owned", lambda *_args, **_kwargs: container)
+    written = []
+    monkeypatch.setattr(broker, "write_project_files", lambda _container, files, total: written.append((files, total)))
+    body = project_body()
+    headers = {"x-sandbox-key": "test-only-" + "a" * 40, "x-sandbox-owner": "42"}
+    with TestClient(broker.app) as client:
+        response = client.post(f"/sandboxes/{identity}/project", headers=headers, json=body.model_dump())
+    assert response.status_code == 200
+    assert response.json() == {"sandboxId": identity, "files": 1, "bytes": body.totalBytes, "staged": True}
+    assert written and written[0][1] == body.totalBytes
+
+
+def test_project_import_requires_an_empty_workspace_and_discards_partial_import(monkeypatch):
+    identity = "00000000-0000-4000-8000-000000000042"
+    request = SimpleNamespace(state=SimpleNamespace(owner="42"))
+    container = SimpleNamespace(exec_run=lambda *_args, **_kwargs: (0, b""))
+    monkeypatch.setattr(broker, "owned", lambda *_args, **_kwargs: container)
+    written = []
+    monkeypatch.setattr(broker, "write_project_files", lambda _container, files, total: written.append((files, total)))
+    body = project_body()
+    assert broker.import_project(identity, request, body) == {"sandboxId": identity, "files": 1, "bytes": body.totalBytes, "staged": True}
+    assert len(written) == 1
+
+    occupied = SimpleNamespace(exec_run=lambda *_args, **_kwargs: (3, b""))
+    monkeypatch.setattr(broker, "owned", lambda *_args, **_kwargs: occupied)
+    with pytest.raises(HTTPException) as refused:
+        broker.import_project(identity, request, body)
+    assert refused.value.status_code == 409 and len(written) == 1
+
+    cleanup = []
+    monkeypatch.setattr(broker, "owned", lambda *_args, **_kwargs: container)
+    monkeypatch.setattr(broker, "write_project_files", lambda *_args: (_ for _ in ()).throw(RuntimeError("partial write")))
+    monkeypatch.setattr(broker, "remove", cleanup.append)
+    with pytest.raises(RuntimeError):
+        broker.import_project(identity, request, body)
+    assert cleanup == [container]
 
 
 def test_workload_is_offline_nonroot_bounded_and_has_no_mounts_or_secrets():

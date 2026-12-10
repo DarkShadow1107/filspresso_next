@@ -91,8 +91,6 @@ services:
                 condition: service_started
             go_ops:
                 condition: service_started
-            kotlin_subscriptions:
-                condition: service_started
         environment:
             NODE_ENV: ${NODE_ENV:-production}
             PORT: 4000
@@ -220,8 +218,6 @@ services:
             GO_OPS_SERVICE_ASSERTION_SCOPE: ${GO_OPS_SERVICE_ASSERTION_SCOPE:-service-events:write}
             INVOICE_REQUIRE_SERVICE_ASSERTION: ${INVOICE_REQUIRE_SERVICE_ASSERTION:-false}
             INVOICE_SERVICE_ASSERTION_SCOPE: ${INVOICE_SERVICE_ASSERTION_SCOPE:-service-invoice:render}
-            KOTLIN_SUBSCRIPTIONS_REQUIRE_SERVICE_ASSERTION: ${KOTLIN_SUBSCRIPTIONS_REQUIRE_SERVICE_ASSERTION:-false}
-            KOTLIN_SUBSCRIPTIONS_SERVICE_ASSERTION_SCOPE: ${KOTLIN_SUBSCRIPTIONS_SERVICE_ASSERTION_SCOPE:-service-subscriptions:quote}
             GO_OPS_TLS_SERVERNAME: ${GO_OPS_TLS_SERVERNAME:-go-ops}
             GO_OPS_CLIENT_CERT: ${GO_OPS_CLIENT_CERT:-}
             GO_OPS_CLIENT_CERT_FILE: ${GO_OPS_CLIENT_CERT_FILE:-}
@@ -229,8 +225,7 @@ services:
             GO_OPS_CLIENT_KEY_FILE: ${GO_OPS_CLIENT_KEY_FILE:-}
             GO_OPS_CA_CERT: ${GO_OPS_CA_CERT:-}
             GO_OPS_CA_CERT_FILE: ${GO_OPS_CA_CERT_FILE:-}
-            INTERNAL_EGRESS_ALLOWLIST: ${INTERNAL_EGRESS_ALLOWLIST:-go-ops,rust-crypto,invoice-java,kotlin-subscriptions,ai,opa,localhost,127.0.0.1,api.frankfurter.app,open.er-api.com,html.duckduckgo.com}
-            KOTLIN_SUBSCRIPTIONS_URL: http://kotlin-subscriptions:8084
+            INTERNAL_EGRESS_ALLOWLIST: ${INTERNAL_EGRESS_ALLOWLIST:-go-ops,rust-crypto,invoice-java,ai,opa,localhost,127.0.0.1,api.frankfurter.app,open.er-api.com,html.duckduckgo.com}
             RUST_CRYPTO_URL: ${RUST_CRYPTO_URL:-http://rust-crypto:8090}
             RUST_CRYPTO_TIMEOUT_MS: ${RUST_CRYPTO_TIMEOUT_MS:-4000}
             RUST_CRYPTO_REQUIRE_SERVICE_ASSERTION: ${RUST_CRYPTO_REQUIRE_SERVICE_ASSERTION:-false}
@@ -444,36 +439,6 @@ services:
             retries: 5
 
     # -------------------------------------------------------------------------
-    # 6. Kotlin Subscription Service  (pricing/reconciliation)
-    # -------------------------------------------------------------------------
-    kotlin_subscriptions:
-        build:
-            context: ./kotlin-subscription-service
-            dockerfile: Dockerfile
-        container_name: filspresso_kotlin_subscriptions
-        restart: unless-stopped
-        environment:
-            SERVICE_ASSERTION_REQUIRED: ${KOTLIN_SUBSCRIPTIONS_REQUIRE_SERVICE_ASSERTION:-false}
-            SERVICE_ASSERTION_SCOPE: ${KOTLIN_SUBSCRIPTIONS_SERVICE_ASSERTION_SCOPE:-service-subscriptions:quote}
-            SERVICE_ASSERTION_PUBLIC_KEY: ${SERVICE_ASSERTION_PUBLIC_KEY:-}
-            SERVICE_ASSERTION_PUBLIC_KEY_FILE: ${SERVICE_ASSERTION_PUBLIC_KEY_FILE:-}
-            SERVICE_ASSERTION_AUDIENCE: ${SERVICE_ASSERTION_AUDIENCE:-filspresso-backend}
-            SERVICE_ASSERTION_ISSUER_ALLOWLIST: ${SERVICE_ASSERTION_ISSUER_ALLOWLIST:-}
-        volumes:
-            - ./secrets:/app/secrets:ro
-        ports:
-            - "8084:8084"
-        networks:
-            default:
-                aliases:
-                    - kotlin-subscriptions
-        healthcheck:
-            test: ["CMD-SHELL", "wget -qO- http://localhost:8084/api/subscriptions/health || exit 1"]
-            interval: 20s
-            timeout: 5s
-            retries: 5
-
-    # -------------------------------------------------------------------------
     # 7. AI API  (FastAPI gateway for chat, molecules, IoT)
     # -------------------------------------------------------------------------
     ai:
@@ -499,7 +464,7 @@ services:
             AI_DB_PASSWORD_FILE: ${AI_DB_PASSWORD_FILE:-}
             STRICT_SERVICE_DB_CREDENTIALS: ${STRICT_SERVICE_DB_CREDENTIALS:-false}
             PYTHON_AI_PORT: 5000
-            LLAMA_CPP_MODEL: ${LLAMA_CPP_MODEL:-LFM2.5-230M-Q4_K_M.gguf}
+            LLAMA_CPP_MODEL: ${LLAMA_CPP_MODEL:-LFM3-1.7B-Q4_K_M.gguf}
             LLAMA_CPP_VISION_MODEL: ${LLAMA_CPP_VISION_MODEL:-LFM3-VL-2B-Q4_K_M.gguf}
             LLAMA_CPP_AUDIO_MODEL: ${LLAMA_CPP_AUDIO_MODEL:-LFM3-Audio-2B-Q4_K_M.gguf}
             # All five chat GGUFs are served by the single router. They therefore
@@ -600,14 +565,12 @@ services:
     #
     # --models-preset (not --models-dir) is deliberate: models/ also holds
     # mmproj-*.gguf and vocoder-*.gguf, and auto-discovery would register a
-    # projector as a loadable model. The preset file names exactly the five chat
+    # projector as a loadable model. The preset file names the four LFM 3 chat
     # GGUFs and their mmproj pairings.
     #
     # -np 4 gives the server four slots. That is *capacity*: the gateway's
-    # concurrency gate admits 4 concurrent requests for LFM2.5-230M (measured
-    # faster than serving them serially, thanks to continuous batching) and 1 for
-    # every other model, and serialises requests for *different* models so a swap
-    # never evicts a model mid-generation.
+    # concurrency gate admits one request per LFM 3 model, and serialises requests
+    # for *different* models so a swap never evicts a model mid-generation.
     llama_lfm:
         image: ${AI_MODELS_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-cuda-b12464}
         container_name: filspresso_llama_lfm

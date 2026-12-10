@@ -148,8 +148,6 @@ services:
             GO_OPS_SERVICE_ASSERTION_SCOPE: ${GO_OPS_SERVICE_ASSERTION_SCOPE:-service-events:write}
             INVOICE_REQUIRE_SERVICE_ASSERTION: ${INVOICE_REQUIRE_SERVICE_ASSERTION:-true}
             INVOICE_SERVICE_ASSERTION_SCOPE: ${INVOICE_SERVICE_ASSERTION_SCOPE:-service-invoice:render}
-            KOTLIN_SUBSCRIPTIONS_REQUIRE_SERVICE_ASSERTION: ${KOTLIN_SUBSCRIPTIONS_REQUIRE_SERVICE_ASSERTION:-true}
-            KOTLIN_SUBSCRIPTIONS_SERVICE_ASSERTION_SCOPE: ${KOTLIN_SUBSCRIPTIONS_SERVICE_ASSERTION_SCOPE:-service-subscriptions:quote}
             GO_OPS_TLS_SERVERNAME: ${GO_OPS_TLS_SERVERNAME:-go-ops}
             GO_OPS_CLIENT_CERT: ${GO_OPS_CLIENT_CERT:-}
             GO_OPS_CLIENT_CERT_FILE: /run/secrets/go_ops_client_cert
@@ -182,7 +180,7 @@ services:
             SECURITY_ALERT_WEBHOOK_URL: ${SECURITY_ALERT_WEBHOOK_URL:-}
             SECURITY_ALERT_WEBHOOK_TIMEOUT_MS: ${SECURITY_ALERT_WEBHOOK_TIMEOUT_MS:-4000}
             SECURITY_ALERT_DISPATCH_MIN_SEVERITY: ${SECURITY_ALERT_DISPATCH_MIN_SEVERITY:-high}
-            INTERNAL_EGRESS_ALLOWLIST: ${INTERNAL_EGRESS_ALLOWLIST:-go-ops,rust-crypto,invoice-java,kotlin-subscriptions,ai,opa,localhost,127.0.0.1}
+            INTERNAL_EGRESS_ALLOWLIST: ${INTERNAL_EGRESS_ALLOWLIST:-go-ops,rust-crypto,invoice-java,ai,opa,localhost,127.0.0.1}
         secrets:
             - db_password
             - jwt_secret
@@ -262,30 +260,6 @@ services:
             - go_ops_server_cert
             - go_ops_server_key
             - filspresso_ca_cert
-            - service_assertion_public_key
-
-    kotlin_subscriptions:
-        ports: []
-        networks:
-            service_net:
-                aliases:
-                    - kotlin-subscriptions
-        security_opt:
-            - no-new-privileges:true
-            - seccomp=./security/docker/seccomp-default.json
-        cap_drop:
-            - ALL
-        read_only: true
-        tmpfs:
-            - /tmp:rw,nosuid,nodev,noexec,size=64m
-        pids_limit: 256
-        environment:
-            SERVICE_ASSERTION_REQUIRED: ${KOTLIN_SUBSCRIPTIONS_REQUIRE_SERVICE_ASSERTION:-true}
-            SERVICE_ASSERTION_SCOPE: ${KOTLIN_SUBSCRIPTIONS_SERVICE_ASSERTION_SCOPE:-service-subscriptions:quote}
-            SERVICE_ASSERTION_PUBLIC_KEY_FILE: /run/secrets/service_assertion_public_key
-            SERVICE_ASSERTION_AUDIENCE: ${SERVICE_ASSERTION_AUDIENCE:-filspresso-backend}
-            SERVICE_ASSERTION_ISSUER_ALLOWLIST: ${SERVICE_ASSERTION_ISSUER_ALLOWLIST:-filspresso-backend}
-        secrets:
             - service_assertion_public_key
 
     ai:

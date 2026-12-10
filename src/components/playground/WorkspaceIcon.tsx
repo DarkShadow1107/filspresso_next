@@ -18,12 +18,13 @@ import CameraIcon from "@/icons/camera-icon";
 import AudioIcon from "@/icons/volume-2-icon";
 import VideoIcon from "@/icons/player-icon";
 import AccountIcon from "@/icons/user-check-icon";
+import NoticesIcon from "@/icons/bell-icon";
 import GlyphIcon, { type PlaygroundGlyph } from "@/icons/playground-glyph-icon";
 
 const icons = { sidebar: SidebarIcon, new: PenIcon, search: MagnifierIcon, settings: GearIcon, prices: PricesIcon,
 	github: GithubIcon, send: SendIcon, close: CloseIcon, copy: CopyIcon, check: CheckIcon, retry: RefreshIcon,
 	trash: TrashIcon, edit: PenIcon, model: CpuIcon, brain: BrainIcon, file: FileIcon, image: CameraIcon,
-	audio: AudioIcon, video: VideoIcon, account: AccountIcon };
+	audio: AudioIcon, video: VideoIcon, account: AccountIcon, notices: NoticesIcon };
 type IconName = keyof typeof icons | PlaygroundGlyph;
 
 /** All visual glyphs come from src/icons; this adapter only standardizes their sizing. */

@@ -9,7 +9,7 @@ test("project bounds reject traversal, aliases, binary, byte overflow and secret
 	assert.throws(() => validateProject([{ path: "a", text: "" }, { path: "a/b", text: "" }]));
 	assert.throws(() => validateProject([{ path: "a.txt", text: "\0" }]));
 	assert.throws(() => validateProject([{ path: "a.txt", text: "界".repeat(100_000) }]));
-	assert.throws(() => validateProject(Array.from({ length: 257 }, (_, i) => ({ path: `${i}.txt`, text: "" }))));
+	assert.throws(() => validateProject(Array.from({ length: 1001 }, (_, i) => ({ path: `${i}.txt`, text: "" }))));
 });
 
 test("artifact manifests preserve exact Unicode/BOM/CRLF bytes with reproducible SHA-256", async () => {

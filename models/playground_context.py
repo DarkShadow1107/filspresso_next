@@ -19,6 +19,9 @@ from starlette.concurrency import run_in_threadpool
 
 MAX_FILE_BYTES = 20 * 1024 * 1024
 MAX_TEXT = 240_000
+MAX_PROJECT_FILES = 1000
+MAX_PROJECT_FILE_BYTES = 256 * 1024
+MAX_PROJECT_TOTAL_BYTES = 30 * 1024 * 1024
 INPUT_LEVELS = (16_384, 32_768, 65_536, 131_072, 262_144)
 VISION_FILE = "LFM3-VL-2B-Q4_K_M.gguf"
 AUDIO_FILE = "LFM3-Audio-2B-Q4_K_M.gguf"
@@ -47,13 +50,13 @@ def _bounded(text: str, warnings: list[str]) -> str:
     return text[:MAX_TEXT]
 
 
-def _archive(data: bytes) -> zipfile.ZipFile:
+def _archive(data: bytes, max_entry_bytes: int = 8 * 1024 * 1024) -> zipfile.ZipFile:
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
         entries = archive.infolist()
         if len(entries) > 4000 or sum(entry.file_size for entry in entries) > 80 * 1024 * 1024:
             raise ContextError("This archive expands beyond the supported size.", 413)
-        if any(entry.file_size > 8 * 1024 * 1024 or entry.file_size > max(1, entry.compress_size) * 300 for entry in entries):
+        if any(entry.file_size > max_entry_bytes or entry.file_size > max(1, entry.compress_size) * 300 for entry in entries):
             raise ContextError("This archive contains an oversized compressed entry.", 413)
         return archive
     except (zipfile.BadZipFile, RuntimeError) as error:
@@ -91,6 +94,85 @@ def read_project_archive(data: bytes) -> tuple[str, list[str]]:
             included += 1
         warnings.append(f"Project snapshot: {included} text files included from {len(files)} files; dependencies and binaries are excluded.")
     return "\n".join(result), warnings
+
+
+def _safe_project_path(value: str) -> bool:
+    if not value or len(value) > 240 or value.startswith("/") or "\\" in value or "\x00" in value:
+        return False
+    parts = value.split("/")
+    if len(parts) > 16:
+        return False
+    for part in parts:
+        if not part or part in {".", ".."} or re.search(r"[\x00-\x1f\x7f-\x9f:*?\"<>|]", part) or re.search(r"[ .]$", part):
+            return False
+        stem = part.split(".", 1)[0].strip().upper()
+        if re.fullmatch(r"(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])", stem):
+            return False
+    return True
+
+
+def read_project_archive_files(data: bytes) -> tuple[list[dict], int]:
+    """Return every bounded, readable repository file for the offline sandbox.
+
+    This is deliberately separate from the prompt snapshot: file contents are returned to
+    the authenticated backend for staging and are never projected into a model message.
+    """
+    import stat
+
+    files: list[dict] = []
+    seen: set[str] = set()
+    total = 0
+    skipped = 0
+    with _archive(data, max_entry_bytes=80 * 1024 * 1024) as archive:
+        entries = [entry for entry in archive.infolist() if not entry.is_dir()]
+        parts_by_entry = [(entry, PurePosixPath(entry.filename).parts) for entry in entries]
+        roots = {parts[0] for _, parts in parts_by_entry if len(parts) > 1}
+        root = next(iter(roots)) if len(roots) == 1 and all(parts and parts[0] in roots for _, parts in parts_by_entry) else None
+
+        for entry, original_parts in parts_by_entry:
+            parts = original_parts[1:] if root and original_parts[0] == root else original_parts
+            if not parts or any(part in SKIP_PARTS for part in parts):
+                skipped += 1
+                continue
+            path = "/".join(parts)
+            mode = entry.external_attr >> 16
+            if stat.S_ISLNK(mode) or not _safe_project_path(path):
+                skipped += 1
+                continue
+            name = PurePosixPath(path).name
+            if (name.lower() in {".env", ".npmrc", ".pypirc", "credentials.json", "id_rsa", "id_ed25519"} or
+                    name.lower().startswith(".env.") or re.search(r"\.(?:pem|key|pfx|p12)$", name, re.IGNORECASE)):
+                skipped += 1
+                continue
+            if entry.file_size > MAX_PROJECT_FILE_BYTES:
+                skipped += 1
+                continue
+
+            try:
+                raw = archive.read(entry)
+                if b"\x00" in raw:
+                    skipped += 1
+                    continue
+                text = raw.decode("utf-8-sig")
+            except (UnicodeDecodeError, RuntimeError):
+                skipped += 1
+                continue
+
+            key = path.casefold()
+            if key in seen or any(other.startswith(key + "/") or key.startswith(other + "/") for other in seen):
+                raise ContextError("This repository contains duplicate or ambiguous file paths.")
+            seen.add(key)
+            total += len(raw)
+            if total > MAX_PROJECT_TOTAL_BYTES:
+                raise ContextError("Readable repository files exceed the 30 MiB sandbox import limit.", 413)
+            files.append({"path": path, "contentBase64": base64.b64encode(raw).decode("ascii"), "bytes": len(raw)})
+            if len(files) > MAX_PROJECT_FILES:
+                raise ContextError("Readable repository files exceed the 1,000-file sandbox import limit.", 413)
+
+    if not files:
+        raise ContextError("This repository has no eligible UTF-8 source files to stage.", 415)
+    files.sort(key=lambda file: file["path"])
+    return files, skipped
 
 
 def extract_document(data: bytes, name: str) -> dict:
@@ -318,7 +400,7 @@ def github_coordinates(value: str) -> tuple[str, str]:
     return owner, repository
 
 
-async def prepare_github(value: str) -> dict:
+async def download_github_archive(value: str) -> tuple[str, str, bytes]:
     owner, repository = github_coordinates(value)
     # Fixed GitHub hosts, no arbitrary URL fetching, redirects or credential forwarding.
     url = f"https://api.github.com/repos/{owner}/{repository}/zipball"
@@ -348,8 +430,20 @@ async def prepare_github(value: str) -> dict:
                 break
         else:
             raise ContextError("GitHub returned too many redirects.", 502)
+    return owner, repository, bytes(data)
+
+
+async def prepare_github(value: str) -> dict:
+    owner, repository, data = await download_github_archive(value)
     text, warnings = await run_in_threadpool(read_project_archive, bytes(data))
     return {"name": f"{owner}/{repository}", "kind": "github", "text": text, "sourceUrl": f"https://github.com/{owner}/{repository}", "size": len(data), "warnings": warnings, "usage": []}
+
+
+async def prepare_github_project(value: str) -> dict:
+    owner, repository, data = await download_github_archive(value)
+    files, skipped = await run_in_threadpool(read_project_archive_files, data)
+    return {"repository": f"{owner}/{repository}", "files": files,
+            "bytes": sum(file["bytes"] for file in files), "skippedFiles": skipped}
 
 
 def build_messages(message: str, system_prompt: str, history: list, contexts: list) -> list[dict]:

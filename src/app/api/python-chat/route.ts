@@ -14,7 +14,6 @@ import {
 	allowedTextModelsForTier as sharedAllowedTextModels,
 	allowedVisionModelsForTier as sharedAllowedVisionModels,
 	defaultModelForTier,
-	TEXT_MODEL_230M,
 	TEXT_MODEL_1_7B,
 	VISION_MODEL_2B,
 	MODEL_FILE_BY_KEY,
@@ -245,6 +244,7 @@ function parseOptionalBoolean(value: unknown): boolean | null {
 const LEGACY_TEXT_MODEL_ALIASES: Record<string, TextModelKey> = {
 	qwen3_06b_q8_0_gguf: TEXT_MODEL_1_7B,
 	qwen3_06b_q8_0_thinking: TEXT_MODEL_1_7B,
+	lfm2_5_230m_q4_k_m: TEXT_MODEL_1_7B,
 	lfm2_5_350m_q8_0: TEXT_MODEL_1_7B,
 	lfm2_5_1_2b_instruct_q4_k_m: TEXT_MODEL_1_7B,
 	lfm2_5_1_2b_thinking_q4_k_m: TEXT_MODEL_1_7B,
@@ -392,7 +392,7 @@ export async function POST(request: Request) {
 		let isChemistryRequest = false;
 		let resolvedTier = normalizeSubscriptionTier(limitCheck.tier || "");
 
-		let selectedTextModelKey: TextModelKey = TEXT_MODEL_230M;
+		let selectedTextModelKey: TextModelKey = TEXT_MODEL_1_7B;
 		let selectedVisionModelKey: VisionModelKey | null = null;
 		let selectedTextModelName = TEXT_MODEL_NAME_BY_KEY[selectedTextModelKey];
 		let selectedTextModelTag = TEXT_MODEL_TAG_BY_KEY[selectedTextModelKey];

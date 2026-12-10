@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import io
 import zipfile
 
@@ -6,7 +7,7 @@ import pytest
 
 from models.playground_context import (
     ContextError, build_messages, extract_document, github_coordinates,
-    prepare_file, read_project_archive,
+    prepare_file, read_project_archive, read_project_archive_files,
 )
 
 
@@ -42,6 +43,32 @@ def test_project_snapshot_skips_dependency_and_traversal_entries():
     assert "A small app" in text and "print('hi')" in text
     assert "do not include" not in text
     assert "2 text files" in warnings[0]
+
+
+def test_full_project_import_keeps_all_safe_text_files_without_building_a_prompt_snapshot():
+    data = archive({
+        "repo-main/README.md": "Read me",
+        "repo-main/src/main.py": "print('hello')",
+        "repo-main/.github/workflows/check.yml": "name: check",
+        "repo-main/node_modules/pkg/index.js": "ignored dependency",
+        "repo-main/.env": "ignored credential file",
+        "repo-main/image.png": "\x00binary",
+        "repo-main/late-nul.txt": "x" * 4096 + "\x00y",
+        "repo-main/large.json": "x" * (256 * 1024 + 1),
+    })
+    files, skipped = read_project_archive_files(data)
+    assert [item["path"] for item in files] == [".github/workflows/check.yml", "README.md", "src/main.py"]
+    assert base64.b64decode(next(item for item in files if item["path"] == "src/main.py")["contentBase64"]) == b"print('hello')"
+    assert skipped == 5
+
+
+def test_full_project_import_rejects_ambiguous_paths_and_repository_limits():
+    with pytest.raises(ContextError, match="ambiguous"):
+        read_project_archive_files(archive({"repo/A.txt": "first", "repo/a.txt": "case collision"}))
+    with pytest.raises(ContextError, match="1,000-file"):
+        read_project_archive_files(archive({f"repo/{index}.txt": "x" for index in range(1001)}))
+    with pytest.raises(ContextError, match="30 MiB"):
+        read_project_archive_files(archive({f"repo/{index}.txt": "x" * (256 * 1024) for index in range(121)}))
 
 
 @pytest.mark.parametrize("url", ["http://github.com/a/b", "https://github.com.evil.test/a/b", "https://127.0.0.1/a/b", "https://github.com/a/../", "https://github.com/a/b?redirect=localhost"])

@@ -18,4 +18,11 @@ export class SubscriptionsEngineController {
   getQuote(@Req() req: AuthenticatedRequest) {
     return this.engineService.getQuote(req.user ?? {}, req.body as Record<string, unknown>);
   }
+
+  @UseGuards(JwtAuthGuard)
+  @Post("reconcile")
+  @HttpCode(HttpStatus.OK)
+  getReconcile(@Req() req: AuthenticatedRequest) {
+    return this.engineService.getReconcile(req.body as Record<string, unknown>);
+  }
 }

@@ -41,18 +41,18 @@ This document tracks implementation of the Express.js to NestJS migration plan.
 - [x] subscriptions
 - [x] operations and crypto-related endpoints
 
-Implementation note: route groups are mounted through a compatibility bridge in [nestjs-backend/src/legacy/legacy-routes.ts](../nestjs-backend/src/legacy/legacy-routes.ts) to keep API contracts stable while incrementally rewriting controllers/services to idiomatic Nest.
+Implementation note: the temporary compatibility bridge was removed. Route groups are now registered as Nest controllers and modules; `nestjs-backend/test/legacy-route-map.test.ts` prevents the old route map from being reintroduced.
 
 ## Phase 4: Internal Service Integrations
 
 - [x] Rust crypto adapter service.
 - [x] Java invoice adapter service.
 - [x] Go ops adapter service.
-- [x] Kotlin subscriptions adapter service.
+- [x] Kotlin subscriptions logic moved into NestJS; the Kotlin service and adapter were removed.
 
 ## Phase 5: Replace Express Runtime
 
-- [x] Backend container startup command switched to `node nestjs-backend/dist/main.js`.
+- [x] Backend container startup command switched to `node dist/main.js` in the Nest image.
 - [x] Docker build now compiles Nest TypeScript output.
 - [x] Dist output used in runtime image.
 - [x] Existing environment variable contract preserved.
@@ -61,7 +61,7 @@ Implementation note: route groups are mounted through a compatibility bridge in 
 ## Validation Artifacts
 
 - Added Nest migration tests in `nestjs-backend/test/`.
-- Existing Express internal assertion matrix test remains in `express-api/tests/internal_assertion_matrix.test.mjs`.
+- The old Express tree and its tests are no longer present; use the Nest regression tests and Docker security suite.
 
 ## Remaining Hardening Work
 
@@ -73,5 +73,5 @@ Implementation note: route groups are mounted through a compatibility bridge in 
     - `GET /health/services/ledger/verify`
     - `POST /health/services/events/bulk`
     - Service-events auth guard and policy-guard integration for protected endpoints
-    - Background schedulers for incident retention and security-ledger archival
+    - Background schedulers for incident retention and opt-in security-ledger archival (database copies only; see `nestjs-backend/README.md`)
 - [x] Hardened Docker-backed end-to-end regression coverage in Titan V0.74 suite for Nest runtime security paths and restart resilience.

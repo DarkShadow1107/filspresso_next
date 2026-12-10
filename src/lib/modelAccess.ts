@@ -10,9 +10,9 @@
  * check happens against the live session in the backend, and /api/python-chat
  * re-resolves the requested model through these same tables before proxying.
  *
- * LFM 2.5 is not selectable in either Playground. Its recorded/API rates remain
- * available for history; Kafelot keeps its separate Free-plan 230M entitlement.
- * All selectable Playground models are LFM 3, served with a 256K context window.
+ * LFM 2.5 is retired. Its key, label and context entry remain only so saved
+ * conversations and historical prices can still be displayed. All active
+ * Playground models are LFM 3, served with a 256K context window.
  */
 
 export const TEXT_MODEL_230M = "lfm2_5_230m_q4_k_m";
@@ -57,7 +57,7 @@ export const MODEL_MODALITY_BY_KEY: Record<ModelKey, ModelModality> = {
 };
 
 export const MODEL_DESCRIPTION_BY_KEY: Record<ModelKey, string> = {
-	[TEXT_MODEL_230M]: "Historical API rate only · not selectable in the Playground.",
+	[TEXT_MODEL_230M]: "Retired · kept only for saved conversations and historical prices.",
 	[TEXT_MODEL_1_7B]: "Everyday chat and reasoning. The default on paid plans.",
 	[VISION_MODEL_2B]: "Image understanding. Included from Plus.",
 	[AUDIO_MODEL_2B]: "Speech and audio input/output. Included from Max.",
@@ -68,8 +68,8 @@ export const MODEL_DESCRIPTION_BY_KEY: Record<ModelKey, string> = {
  * The context levels the site works in.
  *
  * These are the steps of the ladder a customer can pick a context at: 16K, 32K,
- * 64K, 128K and 256K. LFM 3 models are served with 256K; LFM 2.5 230M keeps its
- * 128K window, so the UI must offer only the levels that model actually has.
+ * 64K, 128K and 256K. LFM 3 models are served with 256K. The retired LFM 2.5
+ * entry keeps its old 128K value only so restored conversations still render.
  */
 export const CONTEXT_LEVELS = [16384, 32768, 65536, 131072, 262144] as const;
 
@@ -114,7 +114,7 @@ export function formatContextTokens(tokens: number): string {
 export const DEFAULT_INPUT_CONTEXT_TOKENS = CONTEXT_LEVELS[0];
 export const DEFAULT_OUTPUT_TOKENS = 2048;
 
-/** Exported so the Playground can offer every model; each is priced individually. */
+/** Known text keys, including retired ones used to restore saved conversations. */
 export const ALL_TEXT_MODEL_KEYS: TextModelKey[] = [TEXT_MODEL_230M, TEXT_MODEL_1_7B];
 /** Text models customers may newly choose in the Playground; legacy keys stay known for history. */
 export const PLAYGROUND_SELECTABLE_TEXT_MODEL_KEYS: TextModelKey[] = [TEXT_MODEL_1_7B];
@@ -189,13 +189,12 @@ export function normalizeModelTier(rawTier: unknown, fallback: UserSubscriptionT
  * Explicit entitlement matrix. Written out rather than derived from an ordering
  * so the answer to "who gets Omni?" is readable without evaluating the code.
  *
- * LFM 2.5 230M is the Free plan's model and is not offered on paid plans.
- * LFM 3 1.7B is the default paid model, Vision joins at Plus, Audio at Max and
- * Omni is Ultimate only.
+ * LFM 2.5 is retired and belongs to no tier. LFM 3 1.7B is the Free and paid
+ * default, Vision joins at Plus, Audio at Max and Omni is Ultimate only.
  */
 export const MODEL_TIERS: Record<ModelKey, readonly UserSubscriptionTier[]> = {
-	[TEXT_MODEL_230M]: ["free"],
-	[TEXT_MODEL_1_7B]: ["basic", "plus", "pro", "max", "ultimate"],
+	[TEXT_MODEL_230M]: [],
+	[TEXT_MODEL_1_7B]: ["free", "basic", "plus", "pro", "max", "ultimate"],
 	[VISION_MODEL_2B]: ["plus", "pro", "max", "ultimate"],
 	[AUDIO_MODEL_2B]: ["max", "ultimate"],
 	[OMNI_MODEL_2B]: ["ultimate"],
@@ -221,9 +220,9 @@ export function allowedAudioModelsForTier(tier: UserSubscriptionTier): AudioMode
 	return allowedModelsForTier(tier).filter((key): key is AudioModelKey => AUDIO_MODEL_KEY_SET.has(key));
 }
 
-/** Cheapest model a tier may use. This is the default selection for that tier. */
+/** First text model a tier may use. This is the default selection for that tier. */
 export function defaultModelForTier(tier: UserSubscriptionTier): ModelKey {
-	return tierAllowsModel(tier, TEXT_MODEL_230M) ? TEXT_MODEL_230M : TEXT_MODEL_1_7B;
+	return allowedTextModelsForTier(tier)[0] ?? TEXT_MODEL_1_7B;
 }
 
 /** True when the tier may use a model that emits visible reasoning. */
@@ -242,10 +241,13 @@ export function tierCanUseThinkingModel(tier: UserSubscriptionTier): boolean {
  * The backend enforces this matrix; this copy decides which models are *shown*. The two
  * are checked against each other by `nestjs-backend/test/model-limits.test.ts`, because a
  * model shown but refused is the bug that matters.
+ *
+ * The retired LFM 2.5 row is deliberately empty: it stays in the type for restored
+ * transcripts, but no plan can select it.
  */
 export const MODEL_TIER_ACCESS: Record<ModelKey, Record<string, boolean>> = {
-	[TEXT_MODEL_230M]: { free: true },
-	[TEXT_MODEL_1_7B]: { basic: true, plus: true, pro: true, max: true, ultimate: true },
+	[TEXT_MODEL_230M]: {},
+	[TEXT_MODEL_1_7B]: { free: true, basic: true, plus: true, pro: true, max: true, ultimate: true },
 	[VISION_MODEL_2B]: { plus: true, pro: true, max: true, ultimate: true },
 	[AUDIO_MODEL_2B]: { max: true, ultimate: true },
 	[OMNI_MODEL_2B]: { ultimate: true },
@@ -267,7 +269,6 @@ const MODALITY_EMOJI: Record<ModelModality, string> = {
 
 /** Model keys in the order a plan should advertise them (cheapest first). */
 const MODEL_DISPLAY_ORDER: ModelKey[] = [
-	TEXT_MODEL_230M,
 	TEXT_MODEL_1_7B,
 	VISION_MODEL_2B,
 	AUDIO_MODEL_2B,

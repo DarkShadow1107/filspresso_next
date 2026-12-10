@@ -22,6 +22,7 @@ public sealed partial class MainWindow : Window
     private SettingsPage? _settingsPage;
     private RunHistoryPage? _runHistoryPage;
     private AgentReviewPage? _agentReviewPage;
+    private NoticesPage? _noticesPage;
     private bool _loaded;
     private bool _refreshing;
     private bool _railExpanded, _instructionsOpen;
@@ -48,6 +49,7 @@ public sealed partial class MainWindow : Window
             _playgroundPage?.Dispose();
             _runHistoryPage?.Dispose();
             _agentReviewPage?.Dispose();
+            _noticesPage?.Dispose();
             _services.Dispose();
             _services.SystemNoticeChanged -= OnSystemNotice;
         };
@@ -218,7 +220,19 @@ public sealed partial class MainWindow : Window
         _runHistoryPage?.CancelPendingRequests();
         _agentReviewPage?.CancelPendingRequests();
         if (section != "chat") _playgroundPage.SuspendAgent();
-        PricesNav.Background = SettingsNav.Background = ActivityNav.Background = ReviewNav.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        PricesNav.Background = SettingsNav.Background = ActivityNav.Background = ReviewNav.Background = NoticesNav.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        if (section == "notices")
+        {
+            if (_noticesPage is null)
+            {
+                _noticesPage = new NoticesPage(_services);
+                _noticesPage.BackRequested += (_, _) => SetSection("chat");
+            }
+            ContentFrame.Content = _noticesPage;
+            NoticesNav.Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["FilspressoSurface"];
+            _ = _noticesPage.RefreshAsync();
+            return;
+        }
         if (section == "review")
         {
             _agentReviewPage ??= new AgentReviewPage(_services);
@@ -250,6 +264,7 @@ public sealed partial class MainWindow : Window
     private void OnSettings(object? sender, RoutedEventArgs args) => SetSection("settings");
     private void OnPrices(object sender, RoutedEventArgs args) => SetSection("prices");
     private void OnActivity(object sender, RoutedEventArgs args) => SetSection("activity");
+    private void OnNotices(object sender, RoutedEventArgs args) => SetSection("notices");
     private void OnReview(object sender, RoutedEventArgs args) => SetSection("review");
     private void OnNewConversation(object sender, RoutedEventArgs args) { SetSection("chat"); _playgroundPage?.NewConversation(); }
     private void OnConversations(object sender, RoutedEventArgs args) { SetSection("chat"); _playgroundPage?.ToggleConversations(false); }

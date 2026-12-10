@@ -223,7 +223,17 @@ def validate_completion(body, data, tools, seen):
         calls = []
         for raw in raw_calls:
             require(isinstance(raw, dict) and raw.get("type") == "function" and isinstance(raw.get("function"), dict))
-            calls.append(validate_call({"id": raw.get("id"), "name": raw["function"].get("name"), "arguments": raw["function"].get("arguments")}, tools, seen))
+            call = validate_call({"id": raw.get("id"), "name": raw["function"].get("name"), "arguments": raw["function"].get("arguments")}, tools, seen)
+            # The sandbox presents /workspace as its root, but the broker accepts
+            # workspace-relative paths only. Normalize this exact root for reads;
+            # the broker still rejects traversal, invalid names and all host paths.
+            # Mutation arguments are deliberately never rewritten.
+            if call["name"] == "read_file":
+                args = strict_json(call["arguments"])
+                if isinstance(args.get("path"), str) and args["path"].startswith("/workspace/"):
+                    args["path"] = args["path"][len("/workspace/"):]
+                    call["arguments"] = json.dumps(args, ensure_ascii=False, separators=(",", ":"))
+            calls.append(call)
         require(not any(call["name"] == "question" for call in calls) or len(calls) == 1)
         require(len(seen) <= 48)
         return {"version": 1, "text": content or "", "finish_reason": reason, "tool_calls": calls, "usage": usage}

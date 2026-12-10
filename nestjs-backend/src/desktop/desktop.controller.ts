@@ -8,8 +8,8 @@ import {
 	LONG_CONTEXT_PRICE_MULTIPLIER,
 	LONG_CONTEXT_THRESHOLD_TOKENS,
 	MODEL_TOKEN_PRICING,
-	RETIRED_MODEL_PRICING,
 	effectiveRates,
+	historicalPricingEntries,
 	resolveTokenPrice,
 } from "../billing/model-pricing";
 import { canUseSpectre } from "../billing/tier-allowance";
@@ -328,10 +328,7 @@ export class DesktopController {
 			models,
 			longContextThresholdTokens: LONG_CONTEXT_THRESHOLD_TOKENS,
 			longContextMultiplier: LONG_CONTEXT_PRICE_MULTIPLIER,
-			historicalModels: Object.entries({
-				...RETIRED_MODEL_PRICING,
-				lfm2_5_230m_q4_k_m: MODEL_TOKEN_PRICING.lfm2_5_230m_q4_k_m,
-			}).map(([modelKey, price]) => ({
+			historicalModels: historicalPricingEntries().map(([modelKey, price]) => ({
 				modelKey,
 				label: price.label,
 				inputPer1M: price.apiInputPer1M,
@@ -361,7 +358,7 @@ export class DesktopController {
 		allowanceRemainingRon: number,
 	) {
 		return playgroundModelKeys()
-			.filter((modelKey) => modelKey in MODEL_TOKEN_PRICING)
+			.filter((modelKey) => modelKey in MODEL_TOKEN_PRICING && MODEL_TOKEN_PRICING[modelKey].retired !== true)
 			.map((modelKey) => {
 				const price = resolveTokenPrice(modelKey, "playground");
 				const rates = effectiveRates(price);

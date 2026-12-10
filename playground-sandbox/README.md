@@ -56,6 +56,15 @@ the sandbox account owner itself and sends the internal credential.
   Writes execute as the guest user and replace files atomically. Reads use descriptor-relative
   no-follow opens, refuse nonregular files/FIFOs, and bound the actual data read even if a
   file grows; they do not use a raceable resolve/stat/read sequence.
+- Public GitHub repositories can be staged only after a separate explicit confirmation.
+  Because workloads have no network, the authenticated server downloads the GitHub ZIP and
+  passes a validated manifest into an empty workspace; the repository contents are not sent
+  to a model prompt. Staging includes at most 1,000 UTF-8 files, 256 KiB per file and 30 MiB
+  total. Dependency/build folders, binaries, credential-like files and oversized files are
+  omitted; ZIP history is not included. This import does not grant command or edit approval.
+- Agent `list_files` returns 40 sorted paths per page (up to 4,000 workspace files); continue
+  with `nextOffset`. `read_file` returns at most 12,000 characters per chunk; continue at its
+  reported offset. The underlying readable file limit remains 256 KiB.
 - Commands: 30 seconds through Nest, 1 MiB console output. A limit violation or
   explicit stop destroys the complete workload, not just its foreground shell.
 - At most two workspaces per account and eight per broker namespace. File/command operations

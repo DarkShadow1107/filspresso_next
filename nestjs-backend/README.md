@@ -17,7 +17,7 @@ This backend is the active backend runtime. It preserves the existing API contra
 - Native Nest health endpoints:
     - `GET /health`
     - `GET /health/services`
-- Integration adapters for Rust, Java, Go, and Kotlin services.
+- Integration adapters for Rust, Java, and Go services.
 
 ## Route migration strategy in code
 

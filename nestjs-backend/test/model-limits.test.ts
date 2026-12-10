@@ -22,8 +22,8 @@ const FRONTEND = readFileSync(
  * *allowed*. A model shown but refused is the bug this catches.
  */
 describe("the backend knows exactly the models that are metered", () => {
-	it("meters five models", () => {
-		assert.equal(Object.keys(MODEL_TIER_ACCESS).length, 5);
+	it("meters four models", () => {
+		assert.equal(Object.keys(MODEL_TIER_ACCESS).length, 4);
 	});
 
 	it("rejects an unknown model key rather than allowing it unmetered", () => {
@@ -56,7 +56,7 @@ describe("the backend knows exactly the models that are metered", () => {
 
 	it("is case- and whitespace-insensitive about the tier", () => {
 		assert.equal(tierAllowsModel("lfm3_omni_2b_q4_k_m", "  ULTIMATE "), true);
-		assert.equal(tierAllowsModel("lfm2_5_230m_q4_k_m", "Free"), true);
+		assert.equal(tierAllowsModel("lfm3_1_7b_q4_k_m", "Free"), true);
 	});
 });
 
@@ -71,15 +71,12 @@ describe("the entitlement matrix is sane", () => {
 
 	it("never narrows access as the plan rises", () => {
 		// A plans page advertising a downgrade is the failure this catches. Every tier's
-		// access set must be a superset of the tier below it. The Free-only 230M is the
-		// deliberate exception: it is the entry model and a paid plan replaces it with
-		// LFM 3 1.7B, so it is the one key allowed below basic and not above.
+		// access set must be a superset of the tier below it.
 		const order = ["free", "basic", "plus", "pro", "max", "ultimate"];
 		for (let i = 1; i < order.length; i++) {
 			const lower = order[i - 1];
 			const higher = order[i];
 			for (const modelKey of Object.keys(MODEL_TIER_ACCESS)) {
-				if (modelKey === "lfm2_5_230m_q4_k_m") continue;
 				if (tierAllowsModel(modelKey, lower)) {
 					assert.equal(
 						tierAllowsModel(modelKey, higher),
@@ -89,8 +86,7 @@ describe("the entitlement matrix is sane", () => {
 				}
 			}
 		}
-		assert.equal(tierAllowsModel("lfm2_5_230m_q4_k_m", "free"), true);
-		assert.equal(tierAllowsModel("lfm2_5_230m_q4_k_m", "basic"), false);
+		assert.equal(tierAllowsModel("lfm3_1_7b_q4_k_m", "free"), true);
 	});
 
 	it("gives every model at least one tier", () => {
@@ -140,10 +136,13 @@ describe("parity with the plans page", () => {
 		const end = FRONTEND.indexOf("\n};", start);
 		assert.notEqual(end, -1, "MODEL_TIER_ACCESS literal is not closed");
 		const literal = FRONTEND.slice(start, end);
-		const keys = [...literal.matchAll(/^\t\[(\w+)\]:/gm)]
+		// The frontend retains an empty row for retired models so saved sessions can
+		// still be labelled. Only rows that grant a tier are active.
+		const keys = [...literal.matchAll(/^\t\[(\w+)\]:\s*(\{[^}]*\})/gm)]
+			.filter((m) => m[2].includes("true"))
 			.map((m) => constants.get(m[1]))
 			.filter((v): v is string => Boolean(v));
-		assert.equal(keys.length, 5, `parsed ${keys.length} matrix rows`);
+		assert.equal(keys.length, 4, `parsed ${keys.length} active matrix rows`);
 		assert.deepEqual(keys.sort(), Object.keys(MODEL_TIER_ACCESS).sort());
 	});
 });

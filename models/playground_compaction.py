@@ -11,9 +11,8 @@ from models.playground_context import ContextError
 THRESHOLDS = {"permissive": 0.80, "balanced": 0.65, "aggressive": 0.45}
 
 # Per-model context windows, in tokens, matching models/router-presets.ini.
-# LFM 2.5 230M stays at 128K; every LFM 3 model is served with 256K.
+# Every active LFM 3 model is served with 256K.
 MODEL_WINDOWS = {
-    "LFM2.5-230M-Q4_K_M.gguf": 131_072,
     "LFM3-1.7B-Q4_K_M.gguf": 262_144,
     "LFM3-VL-2B-Q4_K_M.gguf": 262_144,
     "LFM3-Audio-2B-Q4_K_M.gguf": 262_144,
