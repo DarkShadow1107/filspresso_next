@@ -1,9 +1,8 @@
-import { Controller, Get, Header, UseGuards } from "@nestjs/common";
-import { JwtAuthGuard } from "../common/guards/jwt-auth.guard";
+import { Controller, Get, Header } from "@nestjs/common";
 import { NoticesService } from "./notices.service";
 
+/** System-wide announcements contain no account data, so the page is public. */
 @Controller("api/playground/notices")
-@UseGuards(JwtAuthGuard)
 export class NoticesController {
 	constructor(private readonly notices: NoticesService) {}
 

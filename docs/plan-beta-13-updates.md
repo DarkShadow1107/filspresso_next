@@ -117,7 +117,7 @@ This is system-wide content, not a personalized inbox.
 
 Backend:
 
-- Add `NoticesService` and `GET /api/playground/notices` under JWT auth.
+- Add `NoticesService` and `GET /api/playground/notices`. The route is public because notices carry no account data.
 - Return a bounded, plain-text list. No HTML.
 - Store `id`, `title`, `body`, `publishedAt`, `status` and an optional `link` as UTC timestamps.
 - Keep no per-account read/unread rows. The page always returns every notice. If the bell shows a dot, derive it from a local last-seen timestamp only.
@@ -131,6 +131,7 @@ Web:
 
 - Add `"notices"` to the Playground view union.
 - Add a Bell button to the rail in `PlaygroundWorkspace.tsx`.
+- Add a `notices` page slug and a bell link in the site-wide `Navbar` as well.
 - Add `NoticesContent.tsx` listing all notices in order.
 - Add `src/icons/bell-icon.tsx` (only `bell-off-icon.tsx` exists), map it as `notices` in `WorkspaceIcon.tsx`, and add it to `src/icons/playground-icons.json`.
 

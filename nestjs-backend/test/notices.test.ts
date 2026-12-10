@@ -2,7 +2,6 @@ import "./test-env";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { GUARDS_METADATA } from "@nestjs/common/constants";
-import { JwtAuthGuard } from "../src/common/guards/jwt-auth.guard";
 import { NoticesController } from "../src/notices/notices.controller";
 import { NoticesService } from "../src/notices/notices.service";
 
@@ -26,7 +25,7 @@ test("notices are system-wide, ordered and plain text", () => {
 	}
 });
 
-test("the notices route requires authentication", () => {
+test("the notices route is public because it carries no account data", () => {
 	const guards = Reflect.getMetadata(GUARDS_METADATA, NoticesController) as unknown[] | undefined;
-	assert.ok(guards?.includes(JwtAuthGuard));
+	assert.equal(guards, undefined);
 });

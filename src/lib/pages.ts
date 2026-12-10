@@ -5,6 +5,7 @@ export const PAGE_SLUGS = [
 	"coffee-machine-animation",
 	"love-coffee",
 	"machines",
+	"notices",
 	"payment",
 	"playground",
 	"shopping-bag",

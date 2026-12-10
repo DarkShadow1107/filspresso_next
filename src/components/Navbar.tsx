@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { buildPageHref, type PageSlug, DEFAULT_PAGE_SLUG } from "@/lib/pages";
 import { createDefaultAvatarDataUrl, readAccountSession } from "@/lib/accountSession";
-import { UsersIcon, ShoppingCartIcon, HeartIcon } from "@/icons";
+import { UsersIcon, ShoppingCartIcon, HeartIcon, BellIcon } from "@/icons";
 
 type NavLink = {
 	slug: PageSlug;
@@ -23,6 +23,7 @@ const links: NavLink[] = [
 ];
 
 const iconLinks: IconLink[] = [
+	{ slug: "notices", label: "Notices", icon: BellIcon },
 	{ slug: "account", label: "Account", icon: UsersIcon },
 	{ slug: "favorites", label: "Favorites", icon: HeartIcon },
 	{ slug: "shopping-bag", label: "Bag", icon: ShoppingCartIcon },

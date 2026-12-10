@@ -20,6 +20,7 @@ const pageTitles: Record<PageSlug, string> = {
 	account: "Filspresso - Account",
 	payment: "Filspresso - Card Payment",
 	"coffee-machine-animation": "Filspresso - Coffee Machine Animation",
+	notices: "Filspresso - Notices",
 	playground: "Filspresso - Playground",
 };
 
@@ -47,6 +48,7 @@ const pageLoaders: Record<PageSlug, () => Promise<{ default: ComponentType }>> =
 	"shopping-bag": () => import("@/app/api/pages/shopping-bag/page"),
 	subscription: () => import("@/app/api/pages/subscription/page"),
 	favorites: () => import("@/app/api/pages/favorites/page"),
+	notices: () => import("@/app/api/pages/notices/page"),
 	playground: () => import("@/app/api/pages/playground/page"),
 };
 
