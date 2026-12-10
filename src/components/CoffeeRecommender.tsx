@@ -2395,7 +2395,7 @@ export default React.memo(function CoffeeRecommender() {
 						aria-live="polite"
 					>
 						<span className="badge-icon">
-							<BrandAnthropicIcon size={14} />
+							<BrandAnthropicIcon size={13} />
 						</span>
 						<span className="badge-text">
 							<span className="badge-status">{smarterAIAvailable ? "Online" : "Offline"}</span>
@@ -2413,7 +2413,7 @@ export default React.memo(function CoffeeRecommender() {
 					</button>
 				</div>
 			</div>
-			<div className="recommender-body">
+			<div className="recommender-body" data-step={step}>
 				{step === "greeting" && (
 					<div className="recommender-greeting">
 						<p className="recommender-greeting-intro">
@@ -2765,20 +2765,15 @@ export default React.memo(function CoffeeRecommender() {
 							</button>
 						</div>
 
-						{
-							<>
+						<details className="chat-model-settings">
+							<summary>
+								<span className="settings-model"><BrandLiquidIcon size={14} /> {MODEL_LABEL_BY_KEY[selectedModel]}</span>
+								<span className="settings-state">{thinkingEnabledForActiveHelper ? "Thinking ON" : "Thinking OFF"}</span>
+							</summary>
+							<div className="chat-model-settings-body">
 								<div className="subscription-info-box">
 									<div className="subscription-status">
-										<div
-											style={{
-												margin: 0,
-												fontSize: "0.95rem",
-												color: "rgba(250, 204, 144, 0.8)",
-												display: "flex",
-												alignItems: "center",
-												gap: "0.5rem",
-											}}
-										>
+										<div className="subscription-status-title">
 											<ShoppingCartIcon size={16} />
 											<span>
 												<strong>Subscription:</strong> {subscriptionTierLabel}
@@ -2814,13 +2809,7 @@ export default React.memo(function CoffeeRecommender() {
 											) : null}
 											<ModelLoadingBar modelKey={selectedModel} state={modelLoad} compact />
 										</div>
-										<p
-											style={{
-												margin: "0.35rem 0 0 0",
-												fontSize: "0.82rem",
-												color: "rgba(250, 204, 144, 0.65)",
-											}}
-										>
+										<p className="model-access-note">
 											{chemistryMode
 												? hasVisionAccess
 													? "Molecule Helper supports text chemistry plus LFM 3 VL vision analysis."
@@ -2836,13 +2825,7 @@ export default React.memo(function CoffeeRecommender() {
 																: "FREE uses LFM 3 1.7B."}
 										</p>
 										{!isLoggedIn && (
-											<p
-												style={{
-													margin: "0.25rem 0 0 0",
-													fontSize: "0.78rem",
-													color: "rgba(250, 204, 144, 0.56)",
-												}}
-											>
+											<p className="model-login-note">
 												Log in to unlock subscription-based model selection and higher prompt limits.
 											</p>
 										)}
@@ -2850,20 +2833,13 @@ export default React.memo(function CoffeeRecommender() {
 								</div>
 
 								<div className="model-selector">
-									<label style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+									<label className="kafelot-field-label">
 										<BrandGeminiIcon size={16} /> Text Model
 									</label>
 									<select
+										className="kafelot-select"
 										value={selectedModel}
 										onChange={(e) => setSelectedModelIntent(e.target.value as TextModelKey)}
-										style={{
-											width: "100%",
-											background: "rgba(18, 18, 18, 0.95)",
-											color: "rgba(250, 204, 144, 0.95)",
-											border: "1px solid rgba(250, 204, 144, 0.3)",
-											borderRadius: "8px",
-											padding: "0.55rem 0.65rem",
-										}}
 									>
 										{allowedTextModels.map((modelKey) => (
 											<option key={modelKey} value={modelKey}>
@@ -2874,22 +2850,14 @@ export default React.memo(function CoffeeRecommender() {
 								</div>
 
 								<div className="model-selector">
-									<label style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+									<label className="kafelot-field-label">
 										<CameraIcon size={16} /> Vision Model
 									</label>
 									<select
+										className="kafelot-select"
 										value={selectedVisionModel}
 										onChange={(e) => setSelectedVisionModelIntent(e.target.value as VisionModelKey)}
 										disabled={!hasVisionAccess}
-										style={{
-											width: "100%",
-											background: "rgba(18, 18, 18, 0.95)",
-											color: "rgba(250, 204, 144, 0.95)",
-											border: "1px solid rgba(250, 204, 144, 0.3)",
-											borderRadius: "8px",
-											padding: "0.55rem 0.65rem",
-											opacity: hasVisionAccess ? 1 : 0.6,
-										}}
 									>
 										{(hasVisionAccess ? allowedVisionModels : [VISION_MODEL_2B]).map((visionKey) => (
 											<option key={visionKey} value={visionKey}>
@@ -2900,7 +2868,7 @@ export default React.memo(function CoffeeRecommender() {
 								</div>
 
 								<div className="model-selector">
-									<label style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+									<label className="kafelot-field-label">
 										<BrandQwenIcon size={16} /> Thinking (
 										{chemistryMode ? "Molecule Helper" : "Coffee Helper"})
 									</label>
@@ -2922,13 +2890,7 @@ export default React.memo(function CoffeeRecommender() {
 										{thinkingEnabledForActiveHelper ? "Thinking ON" : "Thinking OFF"}
 									</button>
 								</div>
-								<p
-									style={{
-										margin: "-6px 0 0 0",
-										fontSize: "0.78rem",
-										color: "rgba(250, 204, 144, 0.62)",
-									}}
-								>
+								<p className="thinking-hint">
 									{hasThinkingAccess
 										? thinkingEligibleModel
 											? "Thinking is saved separately for Coffee Helper and Molecule Helper. You can still use /think or /no_think per message."
@@ -2988,15 +2950,7 @@ export default React.memo(function CoffeeRecommender() {
 								{/* Model descriptions below buttons */}
 								<div className="model-description">
 									<div className="description-content">
-										<div
-											style={{
-												fontWeight: 700,
-												display: "flex",
-												alignItems: "center",
-												gap: "0.5rem",
-												marginBottom: "0.25rem",
-											}}
-										>
+										<div className="model-description-title">
 											<SparklesIcon size={16} /> Kafelot
 										</div>
 										<p>
@@ -3008,8 +2962,8 @@ export default React.memo(function CoffeeRecommender() {
 										</p>
 									</div>
 								</div>
-							</>
-						}
+							</div>
+						</details>
 
 						<div ref={chatMessagesRef} className="chat-messages" role="log" aria-live="polite" aria-relevant="additions text" aria-busy={isTyping}>
 							{chatMessages.length === 0 && (
@@ -3591,7 +3545,7 @@ export default React.memo(function CoffeeRecommender() {
 				onClick={() => setOpen((v) => !v)}
 				title="Kafelot - Your coffee pilot explorer"
 			>
-				<BrandLiquidIcon size={24} />
+				<BrandLiquidIcon size={22} />
 			</button>
 			{mounted ? createPortal(dock, document.body) : null}
 			{mediaLightbox && (
