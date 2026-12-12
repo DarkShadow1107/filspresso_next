@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
+import InfoCircleIcon from "@/icons/info-circle-icon";
 import { PLAYGROUND_SELECTABLE_MODEL_KEYS, VISION_MODEL_2B, AUDIO_MODEL_2B, MODEL_CONTEXT_TOKENS, MODEL_LABEL_BY_KEY, contextLevelsForModel, formatContextTokens, isPlaygroundModelKey, isSelectablePlaygroundModelKey, isVisionModelKey, isAudioModelKey, tierCanUseThinkingModel, type UserSubscriptionTier } from "@/lib/modelAccess";
 import { buildPageHref } from "@/lib/pages";
 import { getOrCreateFingerprint } from "@/lib/fingerprint";
@@ -589,6 +590,12 @@ export default function PlaygroundWorkspace({ tier, access }: { tier: UserSubscr
 	const visibleSessionIds = new Set(allConversations.map(chat => sessionIds.current.get(chat.id)).filter(Boolean));
 	const serverConversations = serverSessions.filter((session) => !visibleSessionIds.has(session.uuid) && session.title.toLowerCase().includes(search.toLowerCase()));
 	const empty = !messages.length;
+	const compactionLabel = COMPACTION_OPTIONS.find(option => option.key === preferences.compactionMode)?.label.split(" · ")[0];
+	const completedMessages = messages.filter(message => !message.failed).length;
+	const compactUnavailable = isVisionModelKey(model) || isAudioModelKey(model)
+		? "Choose a text model to compact this conversation."
+		: completedMessages < 4 ? "Available after two completed exchanges."
+		: completedMessages > 100 ? "Compact now supports up to 50 exchanges." : "";
 	const lastAssistant = [...messages].reverse().find((message) => message.role === "assistant");
 	const measuredInputTokens = lastAssistant?.inputTokens ?? (contextState ? contextState.tokensAfter : undefined);
 	const measuredInputLimit = preferences.inputContextTokens;
@@ -635,7 +642,12 @@ export default function PlaygroundWorkspace({ tier, access }: { tier: UserSubscr
 				<header className="pgw-topbar">
 					{view === "chat" ? <WorkspacePicker label="Model" disabled={streaming || agentBusy} value={model} options={PLAYGROUND_SELECTABLE_MODEL_KEYS.map(key => ({ key, label: MODEL_LABEL_BY_KEY[key] }))} onChange={value => savePreferences({ ...preferences, model: value as PlaygroundPreferences["model"] })} />
 						: <button type="button" className="pgw-wordmark" onClick={() => setView("chat")}>Spectre <span>Playground</span></button>}
-					<div className="pgw-topbar-actions"><DesktopAppDownload /></div>
+					<div className="pgw-topbar-actions">
+						<button type="button" className="pgw-icon-button" aria-label="Open web instructions" title="Playground information" aria-haspopup="dialog" onClick={() => setHelpOpen(true)}>
+							<InfoCircleIcon size={19} />
+						</button>
+						<DesktopAppDownload />
+					</div>
 				</header>
 				{view !== "chat" && <div className="pgw-view-toolbar"><button type="button" className="pgw-text-button" onClick={() => setView("chat")}>← Back to chat</button></div>}
 				{view === "chat" && workspaceOpen && <div className="pgw-workspace-toggle"><span>Advanced · temporary files</span><button type="button" className="pgw-text-button" aria-expanded={workspaceOpen} aria-controls="pgw-manual-workspace" onClick={() => setWorkspaceOpen(false)}>Close workspace</button></div>}
@@ -715,6 +727,13 @@ export default function PlaygroundWorkspace({ tier, access }: { tier: UserSubscr
 											onClick={() => { setMode(key); setAgentContextPreview(null); inputRef.current?.focus(); }}>{key[0].toUpperCase() + key.slice(1)}</button>)}
 									</div>
 								</div>
+								<div className="pgw-compaction" role="group" aria-label="Context compaction">
+									<WorkspacePicker label="Compaction power" icon={null} value={preferences.compactionMode}
+										triggerLabel={compactionLabel} options={COMPACTION_OPTIONS} disabled={streaming || agentBusy}
+										onChange={value => savePreferences({ ...preferences, compactionMode: compactionMode(value) })} />
+									<button type="button" className="pgw-compact-now" title={compactUnavailable || "Summarize older turns. Summary tokens are metered."}
+										disabled={streaming || agentBusy || !!compactUnavailable} onClick={() => void compactNow()}>Compact now</button>
+								</div>
 								<div className="pgw-composer-right">
 									{thinkingAllowed && !isVisionModelKey(model) && !isAudioModelKey(model) && <WorkspacePicker label="Thinking budget" icon="brain" disabled={streaming || agentBusy} value={preferences.thinking ? thinkingLevel(preferences.thinkingLevel) : "off"} options={THINKING_OPTIONS} onChange={value => savePreferences({ ...preferences, thinking: value !== "off", thinkingLevel: thinkingLevel(value) })} />}
 									<button type="button" ref={contextButtonRef} className="pgw-icon-button pgw-context-ring-wrap" aria-label="Context usage" aria-haspopup="menu" aria-expanded={contextOpen} title="Context usage" onClick={() => setContextOpen(open => !open)}><svg className="pgw-context-ring" viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><circle cx="16" cy="16" r="11" fill="none" strokeWidth="3" className="pgw-context-ring-track" /><circle cx="16" cy="16" r="11" fill="none" strokeWidth="3" strokeLinecap="round" strokeDasharray={2 * Math.PI * 11} strokeDashoffset={2 * Math.PI * 11 * (1 - (contextPercent ?? 0) / 100)} transform="rotate(-90 16 16)" className="pgw-context-ring-value" data-level={contextPercent !== null && contextPercent >= 95 ? "high" : contextPercent !== null && contextPercent >= 80 ? "elevated" : "ok"} /></svg></button>
@@ -726,10 +745,7 @@ export default function PlaygroundWorkspace({ tier, access }: { tier: UserSubscr
 										</>}
 										<div role="group" aria-label="Input context" className="pgw-context-levels">{contextLevelsForModel(model).map(level =>
 											<button type="button" key={level} role="menuitemradio" aria-checked={level === measuredInputLimit} disabled={streaming || agentBusy} onClick={() => savePreferences({ ...preferences, inputContextTokens: level })}>{formatContextTokens(level)}</button>)}</div>
-										<p>Automatic compaction</p>
-										{COMPACTION_OPTIONS.map(option => <button type="button" key={option.key} role="menuitemradio" aria-checked={option.key === preferences.compactionMode} disabled={streaming || agentBusy} onClick={() => savePreferences({ ...preferences, compactionMode: option.key })}>{option.label}</button>)}
 										{mode === "chat" && messages.length >= 2 && <button type="button" role="menuitem" disabled={streaming} onClick={() => { setCompactNext(!compactNext); closeContext(); }}>{compactNext ? "Cancel queued compaction" : "Compact on next send"}</button>}
-										<button type="button" role="menuitem" title="Summarize older turns; tokens are metered." disabled={streaming || agentBusy || messages.filter(message => !message.failed).length < 4 || isVisionModelKey(model) || isAudioModelKey(model)} onClick={() => { closeContext(); void compactNow(); }}>Compact now</button>
 									</WorkspacePopover>}
 									{streaming ? <button type="button" className="pgw-send-button" aria-label="Stop generation" title="Stop generation" onClick={() => { abortRef.current?.abort(); agentPreparationRef.current?.abort(); if (!abortRef.current) void agent.stop(); }}><WorkspaceIcon name="stop" /></button> : <button type="submit" className="pgw-send-button" aria-label="Send message" title="Send message" disabled={agentBusy || (!input.trim() && !attachments.contexts.length) || !attachments.ready || (mode !== "chat" && agentState.requiresReset)}><WorkspaceIcon name="send" /></button>}
 								</div>

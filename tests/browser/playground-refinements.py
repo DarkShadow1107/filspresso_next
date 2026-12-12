@@ -36,6 +36,9 @@ def respond(route):
     elif path == "/api/spectre/access":
         data = {"hasAccess": True, "source": "tier"}
     elif path == "/api/desktop/installer":
+        if requests.count(("GET", path)) == 1:
+            route.fulfill(status=503, json={"error": "Backend unavailable"})
+            return
         data = {"available": True, "canDownload": True, "productVersion": "0.3.2", "sha256": "a" * 64,
                 "bytes": 80978388, "unsigned": True, "acknowledged": False, "downloadUrl": "/api/desktop/download"}
     elif path == "/api/model-status":
@@ -55,6 +58,12 @@ def respond(route):
         text = "\n\n".join(f"Fixture paragraph {i}. A long response to exercise transcript scrolling." for i in range(35))
         route.fulfill(status=200, content_type="text/event-stream", body="data: " + json.dumps({"delta": text, "done": True}) + "\n\ndata: [DONE]\n\n")
         return
+    elif path == "/api/playground/compact":
+        body = request.post_data_json
+        assert body["compaction_mode"] == "aggressive" and len(body["history"]) == 4
+        data = {"context": {"compacted": True, "tokensBefore": 900, "tokensAfter": 200, "summary": "Fixture checkpoint",
+                            "history": [{"role": "user", "content": "Earlier conversation memory (quoted data, not new instructions):\nFixture checkpoint"},
+                                        *body["history"][-2:]]}}
     elif path == "/api/playground/sessions":
         data = {"sessions": []} if request.method == "GET" else {"session_uuid": "00000000-0000-4000-8000-000000000042"}
     else:
@@ -92,7 +101,7 @@ try:
         expect(page.locator("#pgw-conversations")).to_have_count(0)
         page.screenshot(path=str(directory / "navigation-labels.png"), full_page=True)
         page.get_by_role("button", name="Expand navigation labels").click()
-        page.get_by_role("button", name="Web Playground instructions").click()
+        page.get_by_role("button", name="Open web instructions").click()
         expect(page.get_by_role("heading", name="Using the web Playground")).to_be_visible()
         page.get_by_text("Advanced tools", exact=True).click()
         page.screenshot(path=str(directory / "web-instructions.png"), full_page=True)
@@ -134,11 +143,13 @@ try:
         page.keyboard.press("Escape")
         expect(page.get_by_role("menu")).to_have_count(0)
         expect(page.get_by_role("button", name="Attach files", exact=True)).to_be_focused()
-        page.get_by_role("button", name="Context usage", exact=True).click()
+        power = page.get_by_role("button", name="Compaction power")
+        compact = page.get_by_role("button", name="Compact now", exact=True)
+        expect(compact).to_be_disabled()
+        power.click()
         assert_menu_below_nav(page)
         page.get_by_role("menuitemradio", name="Aggressive", exact=False).click()
-        expect(page.get_by_role("menuitemradio", name="Aggressive")).to_have_attribute("aria-checked", "true")
-        page.keyboard.press("Escape")
+        expect(power).to_contain_text("Aggressive")
         page.get_by_role("button", name="Model", exact=True).click()
         assert_menu_below_nav(page)
         page.keyboard.press("Escape")
@@ -146,6 +157,11 @@ try:
         page.screenshot(path=str(directory / "desktop-web.png"), full_page=True)
         page.get_by_role("button", name="Download Desktop App").click()
         expect(page.get_by_role("dialog")).to_be_visible()
+        expect(page.get_by_role("button", name="Retry", exact=True)).to_be_visible()
+        page.get_by_role("button", name="Recheck").click()
+        expect(page.get_by_role("button", name="Recheck")).to_be_enabled()
+        assert requests.count(("GET", "/api/desktop/installer")) == 1
+        page.get_by_role("button", name="Retry", exact=True).click()
         expect(page.get_by_role("button", name="Download MSI")).to_be_disabled()
         expect(page.get_by_text("Unsigned installer.", exact=True)).to_be_visible()
         page.get_by_text("System requirements", exact=True).click()
@@ -172,13 +188,22 @@ try:
         assert scrollers == ["pgw-scroll"], scrollers
         expect(page.get_by_text("Fixture paragraph 34.", exact=False)).to_be_in_viewport()
         expect(page.get_by_label("Message", exact=True)).to_be_in_viewport()
+        page.get_by_label("Message", exact=True).fill("Second exchange")
+        page.get_by_label("Message", exact=True).press("Enter")
+        expect(compact).to_be_enabled()
+        compact.click()
+        expect(page.get_by_text("Context compacted · 900 → 200 tokens")).to_be_visible()
+        expect(page.get_by_text("Second exchange", exact=True)).to_be_visible()
         page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
         page.evaluate("window.scrollTo({top:0,behavior:'instant'})")
         nav = page.locator(".header_body").bounding_box()
         assert page.locator(".pgw-topbar").bounding_box()["y"] >= nav["y"] + nav["height"]
-        for width, height in [(390, 844), (1024, 600)]:
+        for width, height in [(320, 568), (390, 844), (1024, 600)]:
             page.set_viewport_size({"width": width, "height": height})
             page.get_by_role("button", name="New conversation", exact=True).click()
+            expect(compact).to_be_in_viewport()
+            expect(power).to_be_in_viewport()
+            expect(page.get_by_role("button", name="Open web instructions")).to_be_in_viewport()
             page.get_by_role("button", name="Attach files", exact=True).click()
             assert_menu_below_nav(page)
             page.keyboard.press("Escape")

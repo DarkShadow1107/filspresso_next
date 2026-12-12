@@ -62,6 +62,7 @@ export class DesktopInstallerService {
 	readonly fileName = "Filspresso.Playground.msi";
 
 	private cache = { key: "", publication: null as InstallerPublication | null, fetchedAt: 0 };
+	private scanning?: { key: string; promise: Promise<InstallerPublication | null> };
 	/** Why the last publication check failed, surfaced by the download route's 503. */
 	lastFailure: "unavailable" | "integrity" | "signature" | null = null;
 	private static readonly cacheTtlMs = 15_000;
@@ -102,9 +103,17 @@ export class DesktopInstallerService {
 		if (this.cache.publication && key === this.cache.key && Date.now() - this.cache.fetchedAt < DesktopInstallerService.cacheTtlMs) {
 			return this.cache.publication;
 		}
-		const resolved = await this.scan();
-		this.cache = { key, publication: resolved, fetchedAt: Date.now() };
-		return resolved;
+		// Metadata requests share only the file verification, never account access or acknowledgements.
+		if (this.scanning?.key === key) return this.scanning.promise;
+		const scan = { key, promise: this.scan() };
+		this.scanning = scan;
+		try {
+			const publication = await scan.promise;
+			if (this.scanning === scan) this.cache = { key, publication, fetchedAt: Date.now() };
+			return publication;
+		} finally {
+			if (this.scanning === scan) this.scanning = undefined;
+		}
 	}
 
 	private async scan(): Promise<InstallerPublication | null> {
@@ -127,22 +136,22 @@ export class DesktopInstallerService {
 			candidates.push(...(await this.publications(this.dirPath, this.fileName)));
 		}
 
-		const compliant: InstallerPublication[] = [];
+		// Hash only as far back as the newest valid release. Reading every historical
+		// MSI over a Docker Desktop bind mount can exceed the proxy deadline.
+		candidates.sort((a, b) => {
+			if (a.version === null) return b.version === null ? 0 : 1;
+			if (b.version === null) return -1;
+			return compareVersions(b.version, a.version);
+		});
 		for (const candidate of candidates) {
 			const outcome = await this.verify(candidate);
 			if (outcome === "ok") {
-				compliant.push(candidate);
 				this.lastFailure = null;
-			} else {
-				this.lastFailure = outcome;
+				return candidate;
 			}
+			this.lastFailure = outcome;
 		}
-
-		// Latest wins. A publication without a resolvable version can only win when it is
-		// alone, so a stale un-versioned file can never shadow a newer managed release.
-		const versioned = compliant.filter((candidate) => candidate.version !== null);
-		const sorted = versioned.slice().sort((a, b) => compareVersions(a.version as string, b.version as string));
-		return sorted[sorted.length - 1] ?? compliant[compliant.length - 1] ?? null;
+		return null;
 	}
 
 	private async directoryEntries(path: string): Promise<string[]> {
@@ -219,7 +228,7 @@ export class DesktopInstallerService {
 			return "integrity";
 		}
 
-		const hash = await hashFile(publication.path);
+		const hash = await hashFile(publication.path).catch(() => null);
 		if (hash !== publication.sha256) {
 			this.logger.warn(
 				`Desktop installer hash mismatch at ${publication.path}: manifest ${publication.sha256}, disk ${hash}`,
@@ -313,7 +322,7 @@ function macMatches(payloadMessage: string, secret: string, provided: string): b
 async function hashFile(path: string): Promise<string> {
 	return new Promise((resolve, reject) => {
 		const hash = createHash("sha256");
-		const stream = createReadStream(path);
+		const stream = createReadStream(path, { highWaterMark: 1024 * 1024 });
 		stream.on("data", (chunk) => hash.update(chunk as Buffer));
 		stream.on("error", reject);
 		stream.on("end", () => resolve(hash.digest("hex")));

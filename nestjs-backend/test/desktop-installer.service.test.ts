@@ -54,6 +54,25 @@ async function withFixture(
 }
 
 describe("desktop installer manifest verification", () => {
+	it("checks newest first, skips a corrupt release and shares the verified result across simultaneous lookups", async () => {
+		await withFixture({}, async service => {
+			for (const version of ["0.3.9", "0.3.10", "0.3.11"]) {
+				const directory = path.join(process.env.DESKTOP_INSTALLER_DIR!, version);
+				const payload = Buffer.from(`installer ${version}`);
+				await mkdir(directory);
+				await writeFile(path.join(directory, service.fileName), payload);
+				await writeFile(path.join(directory, "package-manifest.json"), JSON.stringify({
+					productVersion: version, bytes: payload.length,
+					sha256: version === "0.3.11" ? "0".repeat(64) : createHash("sha256").update(payload).digest("hex"),
+				}));
+			}
+			const [first, second] = await Promise.all([service.resolve(), service.resolve()]);
+			assert.equal(first?.version, "0.3.10");
+			assert.strictEqual(second, first);
+			assert.equal(service.lastFailure, null);
+		});
+	});
+
 	it("accepts a BOM-prefixed manifest only when the recorded size and SHA-256 match", async () => {
 		await withFixture({}, async (service) => {
 			const publication = await service.resolve();

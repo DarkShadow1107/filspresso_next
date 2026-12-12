@@ -2,25 +2,11 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { BrandWindowsIcon, TriangleAlertIcon } from "@/icons";
+import BrandWindowsIcon from "@/icons/brand-windows-icon";
 import { browserDesktopCompatibility, type DesktopCompatibility } from "@/lib/desktopCompatibility";
 import DesktopCompatibilityDialog, { type InstallerPublicationInfo } from "./DesktopCompatibilityDialog";
 
 /**
- * The desktop app's download.
- *
- * It was not on the page at all: the app existed, the backend could serve it, and
- * there was nowhere on the site that said so -- so "where do I get the desktop
- * app?" had no answer. It belongs here, on the page the app is an alternative
- * to: someone is in the Playground, they like it, and the app is the version
- * that runs on their own machine.
- *
- * The button is shown either way. The app *is* a Spectre feature, but the fact
- * that it exists is not a secret, and hiding it from someone who has not
- * subscribed yet is how a product nobody can find stays that way. What the
- * account without access gets is the button disabled and the reason written
- * out, not a 403 after the click.
- *
  * The flow is warn, acknowledge, then download, and the acknowledgement part
  * happens on the server on purpose: the checkbox in the popup is only UI state,
  * while the route that actually moves 80 megabytes confirms against a recorded
@@ -74,7 +60,7 @@ export async function fetchInstallerInfo(): Promise<{ info: InstallerInfo | null
 function describeAckFailure(status: number, body: { error?: unknown; message?: unknown } | null): string {
 	if (status === 401) return "Your session has expired. Sign in again, then try the download again.";
 	if (status === 403) return "The desktop app comes with the Spectre Playground subscription.";
-	if (status === 409) return "The version being offered has changed. Close this dialog and start again — the new version will be shown.";
+	if (status === 409) return "A new version is available. Review it before downloading.";
 	if (status === 503) return "The installer is not published right now, so the acknowledgement could not be recorded. Try again later.";
 	if (body && typeof body.message === "string" && body.message) return body.message;
 	return `The acknowledgement could not be recorded (HTTP ${status}).`;
@@ -85,7 +71,7 @@ export default function DesktopAppDownload() {
 	const [infoError, setInfoError] = useState<string | null>(null);
 	const [loadingInfo, setLoadingInfo] = useState(false);
 	const [busy, setBusy] = useState(false);
-	const [checking, setChecking] = useState(false);
+	const [open, setOpen] = useState(false);
 	const [probing, setProbing] = useState(false);
 	const [compatibility, setCompatibility] = useState<DesktopCompatibility | null>(null);
 	const [ackWorking, setAckWorking] = useState(false);
@@ -93,41 +79,34 @@ export default function DesktopAppDownload() {
 	const revision = useRef(0);
 	useEffect(() => () => { revision.current++; }, []);
 
-	const loadInstaller = async (current: number): Promise<InstallerInfo | null> => {
-		const result = await fetchInstallerInfo();
-		if (current !== revision.current) return null;
-		setInfo(result.info);
-		setInfoError(result.error);
-		return result.info;
-	};
-
-	// Ignore stale responses after unmount or a newer user-initiated check.
-	useEffect(() => {
+	const loadInstaller = async () => {
 		const current = revision.current;
-		void loadInstaller(current);
-	}, []);
-
-	const inspect = async () => {
-		if (checking || busy || ackWorking || loadingInfo) return;
-		setAckError(null);
-		const current = ++revision.current;
+		setInfo(null);
+		setInfoError(null);
 		setLoadingInfo(true);
-		const latest = await loadInstaller(current);
+		const result = await fetchInstallerInfo();
 		if (current !== revision.current) return;
 		setLoadingInfo(false);
-		if (!latest?.canDownload || !latest.available) return;
-		setCompatibility(null); setChecking(true);
-		setProbing(true);
-		const result = await browserDesktopCompatibility(navigator);
-		if (current === revision.current) { setCompatibility(result); setProbing(false); }
+		setInfo(result.info);
+		setInfoError(result.error ?? (!result.info?.available || !result.info.productVersion
+			? "The Windows installer isn’t available right now."
+			: !result.info.canDownload ? "A Spectre Playground subscription is required to download." : null));
 	};
+
+	// The local device hint is independent of package verification on the server.
 	const recheck = async () => {
-		const current = ++revision.current;
+		const current = revision.current;
 		setProbing(true);
 		const result = await browserDesktopCompatibility(navigator);
 		if (current === revision.current) { setCompatibility(result); setProbing(false); }
 	};
-	const close = () => { revision.current++; setChecking(false); setCompatibility(null); setAckWorking(false); setAckError(null); };
+	const inspect = () => {
+		if (open || busy) return;
+		setOpen(true);
+		void recheck();
+		void loadInstaller();
+	};
+	const close = () => { revision.current++; setOpen(false); setCompatibility(null); setAckError(null); };
 
 	/**
 	 * Warn has happened (the dialog is open); record the acknowledgement, and only
@@ -136,7 +115,7 @@ export default function DesktopAppDownload() {
 	 * JavaScript into memory.
 	 */
 	const acknowledgeAndDownload = async (osClaim: string) => {
-		if (!info?.canDownload || !info.available || !compatibility || !checking || ackWorking) return;
+		if (!info?.canDownload || !info.available || !compatibility || !open || ackWorking || probing || loadingInfo) return;
 		if (!info.productVersion) {
 			setAckError("The available package carries no recorded version, so it cannot be acknowledged. Try again later.");
 			return;
@@ -155,7 +134,7 @@ export default function DesktopAppDownload() {
 				// The server may have refused because the offered version changed; re-ask so
 				// the facts shown in the still-open dialog are not stale. The browser probe
 				// stays valid -- it does not depend on the installer version.
-				void loadInstaller(revision.current);
+				if (res.status === 409) void loadInstaller();
 				return;
 			}
 		} catch {
@@ -172,8 +151,7 @@ export default function DesktopAppDownload() {
 		window.setTimeout(() => setBusy(false), 4000);
 	};
 
-	const locked = info !== null && info.available && !info.canDownload;
-	const installerForDialog: InstallerPublicationInfo | null = info && info.available
+	const installerForDialog: InstallerPublicationInfo | null = info?.available && info.canDownload && info.productVersion
 		? { productVersion: info.productVersion, sha256: info.sha256, bytes: info.bytes, unsigned: info.unsigned }
 		: null;
 
@@ -182,34 +160,25 @@ export default function DesktopAppDownload() {
 			<button
 				type="button"
 				className="playground-ghost-button playground-download__button"
-				onClick={() => { void inspect(); }}
-				disabled={loadingInfo || busy || checking || ackWorking}
-				title={
-					locked
-						? "The desktop app comes with the Spectre Playground subscription."
-						: "Run the Playground as a Windows app"
-				}
+				onClick={inspect}
+				disabled={busy}
+				aria-haspopup="dialog"
+				title="Download Playground for Windows"
 			>
 				<BrandWindowsIcon size={15} />
-				{loadingInfo ? "Checking package…" : busy ? "Starting…" : "Download Desktop App"}
+				{busy ? "Starting…" : "Download Desktop App"}
 			</button>
-			{infoError && <span className="playground-download__note" role="status">{infoError} Click the button to retry.</span>}
-			{locked ? (
-				<span className="playground-download__note">
-					<TriangleAlertIcon size={13} /> Needs the Spectre subscription
-				</span>
-			) : null}
-			{info && !info.available && <span className="playground-download__note">Desktop package unavailable</span>}
-			{checking && (
+			{open && (
 				<DesktopCompatibilityDialog
-					key={installerForDialog?.productVersion}
 					result={compatibility}
 					installer={installerForDialog}
 					onClose={close}
 					onDownload={(osClaim) => { void acknowledgeAndDownload(osClaim); }}
 					working={ackWorking}
-					error={ackError}
-					onRecheck={() => void recheck()}
+					error={infoError ?? ackError}
+					loading={loadingInfo}
+					onRetry={infoError && !info?.available ? () => { setAckError(null); void loadInstaller(); } : undefined}
+					onRecheck={recheck}
 					checking={probing}
 					alreadyAcknowledged={Boolean(info?.acknowledged && info.productVersion)}
 				/>
