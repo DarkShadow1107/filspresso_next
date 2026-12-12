@@ -11,6 +11,35 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 const EXEC = /^exec-[0-9a-f]{24}$/;
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 function freeze<T>(value: T): T { if (value && typeof value === "object") { for (const child of Object.values(value)) freeze(child); Object.freeze(value); } return value; }
+/** Turn a bounded staging status into the same explanation for the dialog and the
+ * workspace panel. Only a 409 means the sandbox was already non-empty; a 400 from the
+ * proxy is a rejected request, not an import that touched files. */
+function stagingFailure(error: unknown): { message: string; refusedBeforeImport: boolean } {
+	if (!(error instanceof AgentTransportError))
+		return { message: "Repository staging was unconfirmed. Do not reuse this workspace; discard it before retrying.", refusedBeforeImport: false };
+	switch (error.status) {
+		case 400:
+			return error.code === "SANDBOX_REFUSED"
+				? { message: "The sandbox rejected the repository after the import began. Discard this workspace before retrying.", refusedBeforeImport: false }
+				: { message: "The repository copy request was rejected before any files were imported. Check the repository URL, then retry.", refusedBeforeImport: true };
+		case 403:
+			return { message: "Copying a repository requires Playground access and an owned workspace. Refresh or sign in again, then retry.", refusedBeforeImport: true };
+		case 404:
+			return error.code === "GITHUB_PROJECT_REFUSED"
+				? { message: "The repository is private, missing, or no longer accessible. No files were imported.", refusedBeforeImport: true }
+				: { message: "The workspace no longer exists. Start a new conversation and copy the repository again.", refusedBeforeImport: false };
+		case 409:
+			return { message: "This workspace already contains files. Start a new conversation so the sandbox is empty, then copy the repository again.", refusedBeforeImport: true };
+		case 413:
+			return { message: "This repository exceeds the workspace import limits (1,000 files, 256 KiB per file, 30 MiB total). Attach a smaller repository or selected files.", refusedBeforeImport: true };
+		case 415:
+			return { message: "This repository has no eligible UTF-8 text files to copy into the workspace.", refusedBeforeImport: true };
+		case 429:
+			return { message: "GitHub is rate-limiting repository downloads. Wait a minute and retry; no files were imported.", refusedBeforeImport: true };
+		default:
+			return { message: "Repository staging was unconfirmed. Do not reuse this workspace; discard it before retrying.", refusedBeforeImport: false };
+	}
+}
 type Json = (path: string, method: "GET" | "POST" | "PUT" | "DELETE", body: unknown, signal: AbortSignal, timeoutMs: number, version?: boolean) => Promise<Record<string, unknown>>;
 export type HostedAgentIo = { models: typeof nativeAgentModels; turn: typeof nativeAgentTurn; json: Json };
 const defaultIo: HostedAgentIo = { models: nativeConversationModels, turn: nativeAgentTurn,
@@ -204,14 +233,11 @@ export class HostedAgentWorkspace {
 				throw new Error("Repository staging was not confirmed by the server.");
 			return { repository: body.repository, files: Number(body.files), bytes: Number(body.bytes), skippedFiles: Number(body.skippedFiles) };
 		} catch (error) {
+			const failure = stagingFailure(error);
 			if (this.current(controller, revision)) {
-				const refusedBeforeImport = error instanceof AgentTransportError && [400, 403, 409, 413, 415].includes(error.status);
-				this.publish({ ...this.state, requiresReset: this.state.requiresReset || !refusedBeforeImport,
-					error: refusedBeforeImport
-						? "Repository staging was refused. A repository can be staged only into an empty sandbox; existing files were not replaced."
-						: "Repository staging was unconfirmed. Do not reuse this workspace; discard it before retrying." });
+				this.publish({ ...this.state, requiresReset: this.state.requiresReset || !failure.refusedBeforeImport, error: failure.message });
 			}
-			throw error;
+			throw new Error(failure.message);
 		} finally {
 			clearTimeout(timer);
 			if (this.active === controller && this.revision === revision) { this.active = null; this.publish({ ...this.state, phase: previousPhase }); }

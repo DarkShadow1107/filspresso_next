@@ -162,6 +162,33 @@ test("repository staging needs a separate explicit confirmation and never sends 
 	await state.workspace.stop();
 });
 
+test("a non-empty workspace is the only staging refusal described that way", async () => {
+	const state = setup(); await state.workspace.check(); await state.workspace.startSandbox();
+	const json = state.io.json;
+	state.io.json = async (...args) => {
+		if (args[0].endsWith("/project/github")) throw new AgentTransportError(409, "SANDBOX_REFUSED");
+		return json(...args);
+	};
+	await assert.rejects(state.workspace.stageGithubRepository("https://github.com/owner/project", true), /already contains files/);
+	assert.match(state.workspace.getSnapshot().error, /already contains files/);
+	assert.equal(state.workspace.getSnapshot().requiresReset, false);
+	await state.workspace.stop();
+});
+
+test("a rejected staging request is not misreported as a non-empty workspace", async () => {
+	const state = setup(); await state.workspace.check(); await state.workspace.startSandbox();
+	const json = state.io.json;
+	state.io.json = async (...args) => {
+		if (args[0].endsWith("/project/github")) throw new AgentTransportError(400, "INVALID_SANDBOX_OPERATION");
+		return json(...args);
+	};
+	await assert.rejects(state.workspace.stageGithubRepository("https://github.com/owner/project", true), /rejected before any files/);
+	assert.match(state.workspace.getSnapshot().error, /rejected before any files/);
+	assert.doesNotMatch(state.workspace.getSnapshot().error, /already contains files|empty sandbox/);
+	assert.equal(state.workspace.getSnapshot().requiresReset, false);
+	await state.workspace.stop();
+});
+
 test("an unconfirmed repository import quarantines the workspace and is never retried", async () => {
 	const state = setup(); await state.workspace.check(); await state.workspace.startSandbox();
 	const json = state.io.json; let attempts = 0;
