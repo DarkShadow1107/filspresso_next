@@ -180,8 +180,11 @@
 .pgw-project-dialog > p { margin: 0 0 20px; color: #b59b86; font-size: 12px; line-height: 1.7; }
 .pgw-project-dialog label { display: flex; flex-direction: column; gap: 9px; font-size: 12px; }
 .pgw-project-dialog input { min-width: 0; width: 100%; padding: 12px; border: 1px solid #735037; border-radius: 8px; background: #15110e; color: #edcfb5; font-size: 12px; }
-.pgw-project-dialog label.pgw-stage-confirm { flex-direction: row; align-items: flex-start; gap: 9px; margin-top: 4px; color: #ead4c1; line-height: 1.6; }
-.pgw-project-dialog label.pgw-stage-confirm input { flex: 0 0 16px; width: 16px; height: 16px; margin: 2px 0 0; padding: 0; accent-color: #d99a68; }
+.pgw-project-dialog label.pgw-stage-confirm { position: relative; flex-direction: row; align-items: center; gap: 11px; margin-top: 4px; color: #ead4c1; line-height: 1.55; cursor: pointer; }
+.pgw-project-dialog label.pgw-stage-confirm input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; opacity: 0; cursor: pointer; }
+.pgw-project-dialog label.pgw-stage-confirm .pgw-stage-check { display: grid; place-items: center; flex: 0 0 20px; width: 20px; height: 20px; border: 1px solid #8a5f40; border-radius: 6px; background: #17120f; color: transparent; transition: background-color .16s ease, border-color .16s ease, color .16s ease; }
+.pgw-project-dialog label.pgw-stage-confirm input:checked + .pgw-stage-check { border-color: #d99a68; background: #d99a68; color: #24160d; }
+.pgw-project-dialog label.pgw-stage-confirm input:focus-visible + .pgw-stage-check { outline: 2px solid #f0c39f; outline-offset: 2px; }
 .pgw-project-dialog > div { display: flex; justify-content: flex-end; gap: 10px; margin-top: 23px; }
 .pgw-model-picker { display: flex; position: relative; align-items: center; gap: 6px; padding: 5px 7px; background: #332c29; border: 1px solid #4b3b30; border-radius: 7px; color: #e6d8cb; min-width: 0; }
 .pgw-model-picker select { width: auto; max-width: 220px; min-width: 0; padding: 0 13px 0 0; border: 0; background: transparent; color: inherit; font-size: 11px; cursor: pointer; }

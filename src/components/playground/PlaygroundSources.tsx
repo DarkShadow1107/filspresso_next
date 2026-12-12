@@ -125,7 +125,7 @@ export function SourceList({ sources, onRemove, onStage, onRetry, disabled = fal
 			<pre tabIndex={0}>{source.text}</pre>
 		</details> : source.warnings?.length ? <details><summary>Source details</summary>{source.warnings.map((warning) => <p key={warning}>{warning}</p>)}</details> : null}
 		{source.kind === "github" && source.status === "ready" && source.sourceUrl && onStage &&
-			<button type="button" className="pgw-text-button" disabled={disabled} onClick={() => onStage(source)}>Stage in workspace…</button>}
+			<button type="button" className="pgw-text-button" disabled={disabled} onClick={() => onStage(source)}>Copy to workspace…</button>}
 	</div>)}</div>;
 }
 
@@ -147,12 +147,12 @@ export function GithubStageDialog({ source, busy, onClose, onConfirm }: {
 			catch (failure) { setError(failure instanceof Error ? failure.message : "Repository staging failed or was not confirmed."); }
 			finally { setWorking(false); }
 		}}>
-			<h2 id="pgw-stage-title"><WorkspaceIcon name="github" width={22} /> Stage repository</h2>
-			<p>Import <strong>{source.name}</strong> into an empty, temporary workspace. Tools can read files there. This does not run code or approve edits.</p>
-			<p>Public ZIP up to 20 MB · 1,000 text files · 256 KiB each · 30 MiB total. Build folders, dependencies, binaries and credentials are excluded.</p>
-			<label className="pgw-stage-confirm"><input type="checkbox" checked={confirmed} disabled={working || busy} onChange={(event) => setConfirmed(event.target.checked)} />Stage these files in my workspace.</label>
+			<h2 id="pgw-stage-title"><WorkspaceIcon name="github" width={22} /> Copy repository to workspace</h2>
+			<p>Copy <strong>{source.name}</strong> into an empty, temporary workspace. The agent can then read the whole repository in chunks. Plan stays read-only; Build edits still need approval. Nothing is run or pushed back.</p>
+			<p>Public ZIP up to 20 MB · 1,000 text files · 256 KiB each · 30 MiB total. Build folders, dependencies, binaries and credentials are excluded. You confirm once per conversation.</p>
+			<label className="pgw-stage-confirm"><input type="checkbox" checked={confirmed} disabled={working || busy} onChange={(event) => setConfirmed(event.target.checked)} /><span className="pgw-stage-check" aria-hidden="true"><WorkspaceIcon name="check" width={13} /></span><span>Copy this repository into my isolated workspace.</span></label>
 			{error && <p role="alert" className="pgw-notice">{error}</p>}
-			<div><button type="button" className="pgw-outlined-button" disabled={working} onClick={onClose}>Cancel</button><button type="submit" className="pgw-primary-button" disabled={!confirmed || working || busy}>{working ? "Staging repository…" : "Confirm and stage files"}</button></div>
+			<div><button type="button" className="pgw-outlined-button" disabled={working} onClick={onClose}>Cancel</button><button type="submit" className="pgw-primary-button" disabled={!confirmed || working || busy}>{working ? "Copying repository…" : "Confirm and copy"}</button></div>
 		</form>
 	</div>;
 }

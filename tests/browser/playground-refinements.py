@@ -247,7 +247,7 @@ try:
                         "interactionProtocols": ["question-v1"], "conversationProtocol": "completed-turns-v1"}
             elif path.endswith("/turn"):
                 native_requests.append(body)
-                calls = [{"id": "unified_write", "name": "write_file", "arguments": '{"path":"fixture.txt","text":"fixture-only"}'}] if body["mode"] == "build" and not body["history"] else []
+                calls = [{"id": "unified_write", "name": "write_file", "arguments": '{"path":"fixture.txt","text":"fixture-only"}'}] if body["mode"] == "build" and len(native_requests) == 1 else []
                 data = {"version": 1, "runId": "dsk-" + str(len(native_requests)).zfill(24), "settlement": "succeeded", "text": "Plan fixture answer" if body["mode"] == "plan" else "Build fixture answer",
                         "finish_reason": "tool_calls" if calls else "stop", "tool_calls": calls, "usage": {"prompt_tokens": 100, "completion_tokens": 10},
                         "action_tickets": [{"tool_call_id": c["id"], "token": "e30." + "a" * 43, "expires_at": 4102444800} for c in calls]}
@@ -260,7 +260,14 @@ try:
             route.fulfill(status=200, content_type="application/json", body=json.dumps(data))
         def sandbox_fixture(route):
             sandbox_requests.append((route.request.method, urlparse(route.request.url).path))
-            data = {"stopped": True} if route.request.method == "DELETE" else {"id": sandbox_id, "location": "hosted-docker", "network": "disabled", "workspace": "/workspace", "ephemeral": True, "policyVersion": 2}
+            path = urlparse(route.request.url).path
+            if route.request.method == "DELETE":
+                data = {"stopped": True}
+            elif path.endswith("/project/github"):
+                assert route.request.post_data_json == {"url": "https://github.com/example/demo", "confirmed": True}
+                data = {"version": 1, "sandboxId": sandbox_id, "repository": "example/demo", "files": 1, "bytes": 1234, "skippedFiles": 0, "staged": True}
+            else:
+                data = {"id": sandbox_id, "location": "hosted-docker", "network": "disabled", "workspace": "/workspace", "ephemeral": True, "policyVersion": 2}
             route.fulfill(status=200, content_type="application/json", body=json.dumps(data))
         page.route("**/api/playground/agent/**", agent_fixture)
         page.route("**/api/playground/sandbox**", sandbox_fixture)
@@ -286,10 +293,63 @@ try:
         expect(tool.locator("pre").first).to_contain_text("fixture.txt")
         assert len(executions) == 1 and executions[0]["approved"] is False
         expect(page.get_by_text("Remember this shared thread", exact=True)).to_be_visible()
+        expect(page.get_by_role("button", name="Stop generation")).to_have_count(0)
+        # A public repository is copied only after an explicit, themed confirmation; the
+        # agent receives a workspace note instead of the repository text in its prompt.
+        page.get_by_role("button", name="Add GitHub project").click()
+        page.get_by_placeholder("owner/project or GitHub URL").fill("example/demo")
+        page.get_by_role("button", name="Add project").click()
+        expect(page.locator(".pgw-source")).to_contain_text("Ready")
+        page.get_by_label("Message", exact=True).fill("Inspect the repository")
+        turn_before = len(native_requests)
+        page.get_by_role("button", name="Send message", exact=True).click()
+        dialog = page.get_by_role("dialog", name="Copy repository to workspace")
+        expect(dialog).to_be_visible()
+        checkbox = dialog.get_by_role("checkbox")
+        expect(checkbox).not_to_be_checked()
+        check = dialog.locator(".pgw-stage-check")
+        expect(check).to_have_css("background-color", "rgb(23, 18, 15)")
+        expect(dialog.get_by_role("button", name="Confirm and copy")).to_be_disabled()
+        checkbox.check()
+        expect(checkbox).to_be_checked()
+        expect(check).to_have_css("background-color", "rgb(217, 154, 104)")
+        expect(dialog.get_by_role("button", name="Confirm and copy")).to_be_enabled()
+        dialog.get_by_role("button", name="Confirm and copy").click()
+        expect(dialog).to_have_count(0)
+        expect(page.get_by_text("Inspect the repository", exact=True)).to_be_visible()
+        copied = [item for item in sandbox_requests if item[1].endswith("/project/github")]
+        assert len(copied) == 1, sandbox_requests
+        for _ in range(200):
+            if len(native_requests) > turn_before:
+                break
+            page.wait_for_timeout(50)
+        assert len(native_requests) > turn_before, native_requests
+        staged_turn = native_requests[turn_before]
+        assert "Inspect the repository" in staged_turn["message"]
+        assert "Fixture source" not in staged_turn["message"], "staged repository text must not be sent as prompt excerpts"
+        assert "copied into /workspace" in staged_turn["message"]
+        expect(page.get_by_role("button", name="Stop generation")).to_have_count(0)
+        # One confirmation covers the conversation: re-attaching the same repository sends
+        # straight to the existing workspace without copying again.
+        page.get_by_role("button", name="Add GitHub project").click()
+        page.get_by_placeholder("owner/project or GitHub URL").fill("example/demo")
+        page.get_by_role("button", name="Add project").click()
+        expect(page.locator(".pgw-source")).to_contain_text("Ready")
+        page.get_by_label("Message", exact=True).fill("Follow up on the repository")
+        follow_up_before = len(native_requests)
+        page.get_by_role("button", name="Send message", exact=True).click()
+        expect(dialog).to_have_count(0)
+        assert len([item for item in sandbox_requests if item[1].endswith("/project/github")]) == 1
+        for _ in range(200):
+            if len(native_requests) > follow_up_before:
+                break
+            page.wait_for_timeout(50)
+        assert len(native_requests) > follow_up_before, native_requests
+        assert "Follow up on the repository" in native_requests[follow_up_before]["message"]
         page.get_by_role("button", name="New conversation", exact=True).click()
         assert errors == [], errors
         browser.close()
-        print("PASS: unified web composer, explicit chat fallback, automatic workspace startup, tool denial, responsive layout and compact unsigned dialog. APIs/model/actions are fixtures; no live execution.")
+        print("PASS: unified web composer, themed one-time repository copy, workspace staging, explicit chat fallback, automatic workspace startup, tool denial, responsive layout and compact unsigned dialog. APIs/model/actions are fixtures; no live execution.")
 finally:
     server.shutdown()
     server.server_close()
