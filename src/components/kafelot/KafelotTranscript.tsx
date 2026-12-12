@@ -30,7 +30,7 @@ type Props = {
 	chemistry: boolean;
 	canEdit: boolean;
 	edit: (index: number) => void;
-	suggest: (text: string) => void;
+	suggest?: (text: string) => void;
 	add: (product: CoffeeProduct) => void;
 	stock: UseCoffeeCollectionsResult["stockData"];
 	preview: Preview;
@@ -95,6 +95,9 @@ const Turn = memo(function Turn({ message, index, canEdit, edit, add, stock, pre
 	message: Message; index: number;
 }) {
 	const { role, content, products, molecule } = message;
+	if (role === "system") return (
+		<div className="kf-stopped" role="status"><span aria-hidden="true" />{content}</div>
+	);
 	const images = message.images?.length ? message.images : message.image ? [message.image] : [];
 	if (role === "user") return (
 		<div className="kf-user" data-message-id={message.id}>
@@ -165,14 +168,14 @@ export default function KafelotTranscript({ messages, busy, chemistry, canEdit, 
 						<div className="kf-welcome">
 							{chemistry ? <BrandGrokIcon size={54} /> : <Image src="/images/kafelot-cup.svg" unoptimized width={190} height={111} alt="" />}
 							<h2>{chemistry ? "Explore a molecule" : "What’s your coffee mood?"}</h2>
-							<p>{chemistry ? "Start with a name, formula or ChEMBL ID." : "Tell me what you like, or try a suggestion."}</p>
-							<div className="kf-suggestions">
+							<p>{!suggest ? "What would you like to know about your image?" : chemistry ? "Start with a name, formula or ChEMBL ID." : "Tell me what you like, or try a suggestion."}</p>
+							{suggest && <div className="kf-suggestions">
 								{(chemistry ? moleculePrompts : coffeePrompts).map(([Icon, prompt]) => (
 									<button key={prompt} onClick={() => suggest(prompt)}>
 										<Icon size={19} /><span>{prompt}</span><ArrowNarrowRightIcon size={18} />
 									</button>
 								))}
-							</div>
+							</div>}
 						</div>
 					)}
 					{messages.map((message, index) => (

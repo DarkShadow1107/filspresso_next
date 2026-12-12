@@ -573,6 +573,10 @@ export async function POST(request: Request) {
 		limitCheck.model_key = scoped.model_key;
 		limitCheck.model_prompts_remaining = scoped.model_prompts_remaining;
 
+		// Stop can arrive while the allowance checks are still running, before
+		// the gateway has a request for the cancellation endpoint to find.
+		if (request.signal.aborted) return NextResponse.json({ cancelled: true, request_id: requestId });
+
 		const pythonAbortController = new AbortController();
 		const timeout = setTimeout(() => pythonAbortController.abort(), PYTHON_CHAT_TIMEOUT_MS);
 		let res: Response;

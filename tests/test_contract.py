@@ -446,6 +446,33 @@ def test_cancel_returns_valid_json(client, tanka_stub):
     assert "status" in body
 
 
+async def test_cancel_stops_only_the_requested_chat_and_releases_the_slot(tanka_stub, fake_db, monkeypatch):
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def generate(*args, **kwargs):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(tanka_stub, "generate_coffee_text", generate)
+    async with await _asgi_client() as ac:
+        turn = asyncio.create_task(ac.post("/api/chat", json={
+            "message": "espresso", "request_id": "req_test", "text_model": "LFM3-1.7B-Q4_K_M.gguf",
+        }))
+        await asyncio.wait_for(started.wait(), 3)
+        assert (await ac.post("/api/cancel/other")).json()["status"] == "inactive"
+        assert not stopped.is_set()
+        assert (await ac.post("/api/cancel/req_test")).json()["status"] == "cancelled"
+        result = await asyncio.wait_for(turn, 3)
+        assert result.json()["cancelled"] is True
+        assert stopped.is_set()
+        assert not any(tanka_stub.residency.in_flight.values())
+        assert (await ac.post("/api/cancel/req_test")).json()["status"] == "inactive"
+
+
 # ---------------------------------------------------------------------------
 # Molecule routes
 # ---------------------------------------------------------------------------

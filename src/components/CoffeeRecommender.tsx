@@ -800,6 +800,18 @@ function KafelotSession({ isLoggedIn }: { isLoggedIn: boolean }) {
 	}, []);
 	useEffect(() => cancelRequest, [cancelRequest]);
 
+	function showStopped() {
+		const notice: Message = { id: newFingerprint(), role: "system", content: "Chat stopped." };
+		setChatMessages((messages) => [...messages, notice]);
+	}
+
+	function stopGeneration() {
+		if (!abortControllerRef.current) return;
+		cancelRequest();
+		setSendingModel(null);
+		showStopped();
+	}
+
 	const replaceConversation = useCallback((snapshot: HelperConversationSnapshot) => {
 		cancelRequest();
 		draftSequenceRef.current++;
@@ -1058,9 +1070,9 @@ function KafelotSession({ isLoggedIn }: { isLoggedIn: boolean }) {
 		[visualizationMode, notify],
 	);
 
-	async function handleChatSubmit() {
+	async function handleChatSubmit(suggestion?: string) {
 		if (isTyping || abortControllerRef.current) return;
-		const prompt = chatInput.trim();
+		const prompt = (suggestion ?? chatInput).trim();
 		if (!prompt && chatImages.length === 0) return;
 
 		const requestSequence = ++requestSequenceRef.current;
@@ -1068,7 +1080,8 @@ function KafelotSession({ isLoggedIn }: { isLoggedIn: boolean }) {
 		abortControllerRef.current = controller;
 		draftSequenceRef.current++;
 		setSendingModel(nextMeteredModelKey);
-		setChatInput("");
+		// A suggestion is its own turn, not an instruction to submit a draft.
+		if (suggestion === undefined) setChatInput("");
 		setChatImages([]);
 		setBalanceGate(null);
 		const imageDataUrls = await Promise.all(
@@ -1147,7 +1160,6 @@ function KafelotSession({ isLoggedIn }: { isLoggedIn: boolean }) {
 		try {
 			// Generate unique request ID for server-side cancellation
 			const requestId = `req_${newFingerprint()}`;
-			currentRequestIdRef.current = requestId;
 
 			const modelForRequest = chemistryMode ? "tanka_chemistry" : "tanka_semantic";
 			const promptScope: PromptScope = chemistryMode ? "molecule_helper" : "general";
@@ -1218,6 +1230,7 @@ function KafelotSession({ isLoggedIn }: { isLoggedIn: boolean }) {
 				return;
 			}
 
+			currentRequestIdRef.current = requestId;
 			const response = await fetch("/api/python-chat", {
 				method: "POST",
 				headers: fetchHeaders,
@@ -1394,9 +1407,10 @@ function KafelotSession({ isLoggedIn }: { isLoggedIn: boolean }) {
 
 			const data = await response.json();
 
-			// Check if request was cancelled on the server
-			if (controller.signal.aborted || data.cancelled) {
-				return; // Silently exit, user cancelled
+			if (controller.signal.aborted) return;
+			if (data.cancelled) {
+				showStopped();
+				return;
 			}
 			if (isLoggedIn) void fetchBillingStatus();
 
@@ -1657,10 +1671,7 @@ function KafelotSession({ isLoggedIn }: { isLoggedIn: boolean }) {
 						<KafelotTranscript key={activeHelperMode} messages={visibleMessages} busy={isTyping} chemistry={chemistryMode}
 							stock={stockData} add={handleAdd} preview={setMediaLightbox}
 							canEdit={!isTyping && tierCanEditPrompt(userSubscription)} edit={editMessage}
-							suggest={(prompt) => {
-								setChatInput((text) => text.trim() ? `${text.trim()} ${prompt}` : prompt);
-								textareaRef.current?.focus({ preventScroll: true });
-							}}>
+							suggest={chatImages.length ? undefined : handleChatSubmit}>
 							{isTyping && <ModelLoadingBar modelKey={activeModel} state={modelLoad} compact />}
 							{balanceGate && <AiBalanceExhausted gate={balanceGate} />}
 						</KafelotTranscript>
@@ -1679,7 +1690,7 @@ function KafelotSession({ isLoggedIn }: { isLoggedIn: boolean }) {
 								switchMode={switchHelperMode} thinking={thinkingEnabledForActiveHelper}
 								model={MODEL_LABEL_BY_KEY[chatImages.length ? selectedVisionModel : selectedModel]}
 								openSettings={() => setStep("settings")} submit={handleChatSubmit}
-								stop={() => { cancelRequest(); setSendingModel(null); }} />
+								stop={stopGeneration} />
 							<div className="kf-meta">
 								{allowance && <button onClick={() => setStep("settings")}>{allowance}</button>}
 								<span>Kafelot can make mistakes. <a href="/kafelot-privacy" target="_blank" rel="noopener noreferrer">Privacy</a></span>

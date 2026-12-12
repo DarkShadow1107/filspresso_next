@@ -167,7 +167,7 @@ if not AI_SERVICE_KEY:
 
 @app.middleware("http")
 async def require_service_key(request: Request, call_next):
-    if AI_SERVICE_KEY and request.url.path in AI_PROTECTED_PATHS:
+    if AI_SERVICE_KEY and (request.url.path in AI_PROTECTED_PATHS or request.url.path.startswith("/api/cancel/")):
         presented = str(request.headers.get(AI_SERVICE_KEY_HEADER) or "")
         if not presented or not hmac.compare_digest(presented, AI_SERVICE_KEY):
             return JSONResponse(
@@ -884,6 +884,11 @@ async def ask_coffee(request: Request):
         return json_response({"error": str(exc)}, 500)
 
 
+# Buffered Kafelot turns run in this gateway's single event loop. Cancelling
+# the request task closes the httpx call and releases the residency slot.
+_active_chats: dict[str, asyncio.Task] = {}
+
+
 @app.post("/api/chat")
 async def chat(request: Request):
     """
@@ -901,6 +906,7 @@ async def chat(request: Request):
         - no image + natural_language     →  selected text model + lexical retrieval fallback
             - no image + chemistry            →  selected text model chemistry helper
     """
+    active_id = None
     try:
         # Branch on the declared content type, not on whether an image happens to be
         # attached.
@@ -938,12 +944,18 @@ async def chat(request: Request):
         if not TankaModel.is_valid_mode(mode):
             return json_response({"error": f"Invalid mode. Valid modes: {VALID_MODES}"}, 400)
 
+        if isinstance(request_id, str) and request_id != "none" and re.fullmatch(r"[\w-]{1,128}", request_id):
+            if request_id in _active_chats:
+                return json_response({"error": "Request already active"}, 409)
+            active_id = request_id
+            _active_chats[active_id] = asyncio.current_task()
+
         mode_label = TankaModel.display_name(mode)
         logger.info("Chat [%s / %s] image=%s id=%s", mode_label, mode, bool(image_file), request_id)
 
         # ---- Image path ----
         if image_file:
-            image_bytes = image_file.read()
+            image_bytes = await image_file.read()
             selected_vision_tag = _vision_model_tag(vision_model)
 
             # Vision runs on its own single-slot container, so it gets its own
@@ -1051,9 +1063,16 @@ async def chat(request: Request):
             payload["thinking_mode"] = tanka.qwen_generation_mode()
 
         return json_response(payload)
+    except asyncio.CancelledError:
+        if active_id is None or active_id in _active_chats:
+            raise
+        return json_response({"cancelled": True, "request_id": active_id})
     except Exception as exc:
         logger.error("chat error: %s", exc)
         return json_response({"error": str(exc)}, 500)
+    finally:
+        if active_id and _active_chats.get(active_id) is asyncio.current_task():
+            del _active_chats[active_id]
 
 
 def _build_nlp_response(message: str, rows: list) -> str:
@@ -1593,14 +1612,15 @@ async def save_icon(request: Request):
 
 
 # ---------------------------------------------------------------------------
-# Cancellation placeholder
+# Buffered chat cancellation
 # ---------------------------------------------------------------------------
 
 
 @app.post("/api/cancel/{request_id}")
-async def cancel_request(request_id: str,request: Request):
-    logger.info("Cancellation requested for %s", request_id)
-    return json_response({"status": "cancelled", "request_id": request_id})
+async def cancel_request(request_id: str):
+    task = _active_chats.pop(request_id, None)
+    cancelled = task is not None and task.cancel()
+    return json_response({"status": "cancelled" if cancelled else "inactive", "request_id": request_id})
 
 
 # ---------------------------------------------------------------------------

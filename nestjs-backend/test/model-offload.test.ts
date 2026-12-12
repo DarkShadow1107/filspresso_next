@@ -24,21 +24,22 @@ function sections(): Map<string, Map<string, string>> {
 	return result;
 }
 
-test("every LFM 3 preset keeps full weight offload and an explicit KV-cache policy", () => {
+test("every LFM 3 preset offloads weights and the quantized 256K cache to the GPU", () => {
 	const parsed = sections();
 	const shared = parsed.get("*");
 	assert.ok(shared, "the shared preset section is required");
 	assert.equal(shared.get("n-gpu-layers"), "999", "all model layers must be offered to the GPU");
 	assert.equal(shared.get("flash-attn"), "on");
 	assert.equal(shared.get("fit"), "on");
+	assert.equal(shared.get("cache-type-k"), "q4_0");
+	assert.equal(shared.get("cache-type-v"), "q4_0");
 
 	const lfm3 = [...parsed.entries()].filter(([name]) => name.startsWith("LFM3-"));
 	assert.equal(lfm3.length, 4, "the LFM 3 lineup has four chat models");
 	for (const [name, values] of lfm3) {
 		assert.match(values.get("model") ?? "", /^\/models\/LFM3-.+\.gguf$/, `${name} has a mounted model`);
 		assert.equal(values.get("ctx-size"), "262144", `${name} is served at 256K`);
-		assert.ok(values.has("kv-offload"), `${name} states its KV-cache placement explicitly`);
-		assert.ok(["0", "1"].includes(values.get("kv-offload")!), `${name} has a valid KV-cache policy`);
+		assert.equal(values.get("kv-offload"), "1", `${name} keeps attention on the GPU`);
 	}
 });
 

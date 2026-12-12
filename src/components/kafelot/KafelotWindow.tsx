@@ -36,6 +36,8 @@ export default function KafelotWindow({ view, online, overlayOpen, onNavigate, o
 		const dialog = root.current;
 		if (!dialog || overlayOpen || event.isComposing || event.defaultPrevented) return;
 		if (event.key === "Escape") {
+			// A customizable native picker handles its own first Escape.
+			if (CSS.supports("selector(select:open)") && dialog.querySelector("select:open")) return;
 			event.preventDefault();
 			if (panel) onNavigate(back);
 			else onClose();
