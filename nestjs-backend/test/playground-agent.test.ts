@@ -228,6 +228,21 @@ test("disconnect during tier resolution never starts native inference afterward"
 	assert.equal(res.payload, undefined); assert.equal(res.listenerCount("close"), 0);
 });
 
+test("Plan and Build accept 256K follow-ups and validate compaction against the selected window", () => {
+	const follow = { ...fixture.request, model: "lfm3_omni_2b_q4_k_m", input_context_tokens: 262_144,
+		conversation: [{ message: "First turn", text: "Done.", history: [] }], history: compacted.history };
+	const compaction = { ...compacted.compaction, inputLimit: 262_144, tokensBefore: 180_000, tokensAfter: 150_000 };
+	const reply = { ...fixture.reply, compaction, usage: { ...compacted.usage, prompt_tokens: 180_000 } };
+	for (const mode of ["plan", "build"]) {
+		const request = validateAgentRequest({ ...follow, mode });
+		assert.equal(validateAgentReply(reply, request).compaction?.tokensAfter, 150_000);
+		assert.throws(() => validateAgentReply({ ...reply, compaction: { ...compaction, tokensAfter: 175_000 } }, request));
+	}
+	for (const input_context_tokens of ["262144", 262_143, 262_145]) {
+		assert.throws(() => validateAgentRequest({ ...follow, input_context_tokens }));
+	}
+});
+
 test("agent paired-compaction receipts are bounded and do not authorize dropping the latest group", () => {
 	const request = validateAgentRequest({ ...fixture.request, history: compacted.history, compaction_mode: "balanced" });
 	const reply = { ...fixture.reply, compaction: compacted.compaction, usage: compacted.usage };

@@ -2,8 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
-import InfoCircleIcon from "@/icons/info-circle-icon";
-import { PLAYGROUND_SELECTABLE_MODEL_KEYS, VISION_MODEL_2B, AUDIO_MODEL_2B, MODEL_CONTEXT_TOKENS, MODEL_LABEL_BY_KEY, contextLevelsForModel, formatContextTokens, isPlaygroundModelKey, isSelectablePlaygroundModelKey, isVisionModelKey, isAudioModelKey, tierCanUseThinkingModel, type UserSubscriptionTier } from "@/lib/modelAccess";
+import { PLAYGROUND_SELECTABLE_MODEL_KEYS, VISION_MODEL_2B, AUDIO_MODEL_2B, MODEL_CONTEXT_TOKENS, MODEL_LABEL_BY_KEY, contextLevelsForModel, formatContextTokens, isPlaygroundModelKey, isSelectablePlaygroundModelKey, isTextModelKey, isVisionModelKey, isAudioModelKey, tierCanUseThinkingModel, type UserSubscriptionTier } from "@/lib/modelAccess";
 import { buildPageHref } from "@/lib/pages";
 import { getOrCreateFingerprint } from "@/lib/fingerprint";
 import { useModelPrewarm } from "@/hooks/useModelPrewarm";
@@ -101,6 +100,8 @@ export default function PlaygroundWorkspace({ tier, access }: { tier: UserSubscr
 	const attachments = usePlaygroundSources();
 	const thinkingAllowed = tierCanUseThinkingModel(tier);
 	const model = preferences.model;
+	const canThink = thinkingAllowed && isTextModelKey(model);
+	const activeMode = editingFrom !== null ? "chat" : mode;
 	useEffect(() => () => { agentPreparationRef.current?.abort(); void agent.stop(true); }, [agent, conversationId]);
 	useEffect(() => {
 		const identity = () => { const account = readAccountSession(); return account?.email || account?.username || null; };
@@ -366,7 +367,7 @@ export default function PlaygroundWorkspace({ tier, access }: { tier: UserSubscr
 			const response = await fetch("/api/playground/chat", {
 				method: "POST",
 				headers: { "Content-Type": "application/json", "x-kafelot-fingerprint": getOrCreateFingerprint(), "x-kafelot-scope": "general" },
-				body: JSON.stringify({ message: prompt, model, input_context_tokens: preferences.inputContextTokens, compaction_mode: preferences.compactionMode, compact_now: compactNext, contexts: sources, history, thinking: thinkingAllowed && preferences.thinking && !isVisionModelKey(model) && !isAudioModelKey(model), thinking_level: thinkingLevel(preferences.thinkingLevel), system_prompt: `The user's device reports the current date and time as ${new Intl.DateTimeFormat(undefined, { dateStyle: "full", timeStyle: "short" }).format(new Date())} (${Intl.DateTimeFormat().resolvedOptions().timeZone}). This is based on the device clock, not web research.`, session_uuid: sessionIds.current.get(conversationId) }),
+				body: JSON.stringify({ message: prompt, model, input_context_tokens: preferences.inputContextTokens, compaction_mode: preferences.compactionMode, compact_now: compactNext, contexts: sources, history, thinking: canThink && preferences.thinking, thinking_level: thinkingLevel(preferences.thinkingLevel), system_prompt: `The user's device reports the current date and time as ${new Intl.DateTimeFormat(undefined, { dateStyle: "full", timeStyle: "short" }).format(new Date())} (${Intl.DateTimeFormat().resolvedOptions().timeZone}). This is based on the device clock, not web research.`, session_uuid: sessionIds.current.get(conversationId) }),
 				signal: controller.signal,
 			});
 			if (!response.ok) {
@@ -422,7 +423,7 @@ export default function PlaygroundWorkspace({ tier, access }: { tier: UserSubscr
 		} finally {
 			if (abortRef.current === controller) { abortRef.current = null; setStreaming(false); }
 		}
-	}, [input, editingFrom, messages, model, preferences.inputContextTokens, preferences.compactionMode, preferences.thinking, preferences.thinkingLevel, thinkingAllowed, waitUntilLoaded, attachments, conversationId, compactNext]);
+	}, [input, editingFrom, messages, model, preferences.inputContextTokens, preferences.compactionMode, preferences.thinking, preferences.thinkingLevel, canThink, waitUntilLoaded, attachments, conversationId, compactNext]);
 
 	const sendAgent = async (runMode: "plan" | "build" = mode === "build" ? "build" : "plan", approvedPreview?: string) => {
 		if (streaming || agentBusy || agentStartingRef.current) return;
@@ -511,7 +512,7 @@ export default function PlaygroundWorkspace({ tier, access }: { tier: UserSubscr
 			try {
 				await agent.run({
 					model, inputContextTokens: preferences.inputContextTokens, compactionMode: preferences.compactionMode,
-					thinkingLevel: thinkingAllowed && preferences.thinking && !isVisionModelKey(model) && !isAudioModelKey(model) ? thinkingLevel(preferences.thinkingLevel) : "off",
+					thinkingLevel: canThink && preferences.thinking ? thinkingLevel(preferences.thinkingLevel) : "off",
 					sessionUuid: sessionIds.current.get(conversationId),
 				}, runMode, request);
 				update();
@@ -534,7 +535,7 @@ export default function PlaygroundWorkspace({ tier, access }: { tier: UserSubscr
 	};
 
 	const compactNow = async () => {
-		if (compactNowRef.current || streaming || agentBusy || isVisionModelKey(model) || isAudioModelKey(model)) return;
+		if (compactNowRef.current || streaming || agentBusy || !isTextModelKey(model)) return;
 		const original = messages.filter(message => !message.failed);
 		if (original.length < 4 || original.length > 100) { setNotice("Compact now needs between two and fifty completed exchanges."); return; }
 		const history = original.map(message => ({ role: message.role, content: messageWithSources(message) }));
@@ -592,7 +593,7 @@ export default function PlaygroundWorkspace({ tier, access }: { tier: UserSubscr
 	const empty = !messages.length;
 	const compactionLabel = COMPACTION_OPTIONS.find(option => option.key === preferences.compactionMode)?.label.split(" · ")[0];
 	const completedMessages = messages.filter(message => !message.failed).length;
-	const compactUnavailable = isVisionModelKey(model) || isAudioModelKey(model)
+	const compactUnavailable = !isTextModelKey(model)
 		? "Choose a text model to compact this conversation."
 		: completedMessages < 4 ? "Available after two completed exchanges."
 		: completedMessages > 100 ? "Compact now supports up to 50 exchanges." : "";
@@ -642,12 +643,7 @@ export default function PlaygroundWorkspace({ tier, access }: { tier: UserSubscr
 				<header className="pgw-topbar">
 					{view === "chat" ? <WorkspacePicker label="Model" disabled={streaming || agentBusy} value={model} options={PLAYGROUND_SELECTABLE_MODEL_KEYS.map(key => ({ key, label: MODEL_LABEL_BY_KEY[key] }))} onChange={value => savePreferences({ ...preferences, model: value as PlaygroundPreferences["model"] })} />
 						: <button type="button" className="pgw-wordmark" onClick={() => setView("chat")}>Spectre <span>Playground</span></button>}
-					<div className="pgw-topbar-actions">
-						<button type="button" className="pgw-icon-button" aria-label="Open web instructions" title="Playground information" aria-haspopup="dialog" onClick={() => setHelpOpen(true)}>
-							<InfoCircleIcon size={19} />
-						</button>
-						<DesktopAppDownload />
-					</div>
+					<DesktopAppDownload />
 				</header>
 				{view !== "chat" && <div className="pgw-view-toolbar"><button type="button" className="pgw-text-button" onClick={() => setView("chat")}>← Back to chat</button></div>}
 				{view === "chat" && workspaceOpen && <div className="pgw-workspace-toggle"><span>Advanced · temporary files</span><button type="button" className="pgw-text-button" aria-expanded={workspaceOpen} aria-controls="pgw-manual-workspace" onClick={() => setWorkspaceOpen(false)}>Close workspace</button></div>}
@@ -721,9 +717,9 @@ export default function PlaygroundWorkspace({ tier, access }: { tier: UserSubscr
 								<div className="pgw-composer-left">
 									<AttachmentMenu disabled={streaming} onFiles={attachments.addFiles} />
 									<button type="button" ref={githubRef} className="pgw-icon-button" aria-label="Add GitHub project" title="Add GitHub project" disabled={streaming || agentBusy || editingFrom !== null} onClick={() => setGithubOpen(true)}><WorkspaceIcon name="github" /></button>
-									<div className="pgw-modes" role="group" aria-label="Playground mode">
+									<div className="pgw-modes" role="group" aria-label="Playground mode" data-mode={activeMode}>
 										{(["chat", "plan", "build"] as const).map(key => <button key={key} type="button" disabled={streaming || agentBusy || editingFrom !== null}
-											aria-pressed={(editingFrom !== null ? "chat" : mode) === key}
+											aria-pressed={activeMode === key}
 											onClick={() => { setMode(key); setAgentContextPreview(null); inputRef.current?.focus(); }}>{key[0].toUpperCase() + key.slice(1)}</button>)}
 									</div>
 								</div>
@@ -735,7 +731,7 @@ export default function PlaygroundWorkspace({ tier, access }: { tier: UserSubscr
 										disabled={streaming || agentBusy || !!compactUnavailable} onClick={() => void compactNow()}>Compact now</button>
 								</div>
 								<div className="pgw-composer-right">
-									{thinkingAllowed && !isVisionModelKey(model) && !isAudioModelKey(model) && <WorkspacePicker label="Thinking budget" icon="brain" disabled={streaming || agentBusy} value={preferences.thinking ? thinkingLevel(preferences.thinkingLevel) : "off"} options={THINKING_OPTIONS} onChange={value => savePreferences({ ...preferences, thinking: value !== "off", thinkingLevel: thinkingLevel(value) })} />}
+									{canThink && <WorkspacePicker label="Thinking budget" icon="brain" disabled={streaming || agentBusy} value={preferences.thinking ? thinkingLevel(preferences.thinkingLevel) : "off"} options={THINKING_OPTIONS} onChange={value => savePreferences({ ...preferences, thinking: value !== "off", thinkingLevel: thinkingLevel(value) })} />}
 									<button type="button" ref={contextButtonRef} className="pgw-icon-button pgw-context-ring-wrap" aria-label="Context usage" aria-haspopup="menu" aria-expanded={contextOpen} title="Context usage" onClick={() => setContextOpen(open => !open)}><svg className="pgw-context-ring" viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><circle cx="16" cy="16" r="11" fill="none" strokeWidth="3" className="pgw-context-ring-track" /><circle cx="16" cy="16" r="11" fill="none" strokeWidth="3" strokeLinecap="round" strokeDasharray={2 * Math.PI * 11} strokeDashoffset={2 * Math.PI * 11 * (1 - (contextPercent ?? 0) / 100)} transform="rotate(-90 16 16)" className="pgw-context-ring-value" data-level={contextPercent !== null && contextPercent >= 95 ? "high" : contextPercent !== null && contextPercent >= 80 ? "elevated" : "ok"} /></svg></button>
 									{contextOpen && <WorkspacePopover anchor={contextButtonRef} onClose={closeContext} label="Context usage" className="pgw-context-popup" width={300}>
 										<div className="pgw-context-popup-heading"><strong>Input context</strong><span>{measuredInputTokens === undefined ? "Not measured" : `${measuredInputTokens.toLocaleString()} / ${measuredInputLimit.toLocaleString()}`}</span></div>
@@ -752,9 +748,9 @@ export default function PlaygroundWorkspace({ tier, access }: { tier: UserSubscr
 							</div>
 						</form>
 						<div className="pgw-composer-footnote">
-							<span role="status">{streaming && modelLoad.isLoading ? `Loading ${MODEL_LABEL_BY_KEY[model]} · ${modelLoad.progress}%` :
-								mode === "chat" || editingFrom !== null ? compactNext ? "Chat · compaction queued" : "Chat · no tools" :
-								mode === "plan" ? "Plan · read-only tools" : "Build · file tools, no commands"}</span>
+							<span role="status"><span key={activeMode} className="pgw-mode-caption">{streaming && modelLoad.isLoading ? `Loading ${MODEL_LABEL_BY_KEY[model]} · ${modelLoad.progress}%` :
+								activeMode === "chat" ? compactNext ? "Chat · compaction queued" : "Chat · no tools" :
+								activeMode === "plan" ? "Plan · read-only tools" : "Build · file tools, no commands"}</span></span>
 							<span title={`Model limit: ${formatContextTokens(MODEL_CONTEXT_TOKENS[model])}`}>{formatContextTokens(measuredInputLimit)} input <i>·</i> {access === "addon" ? "Wallet billing" : `${tier.toUpperCase()} plan`}</span>
 						</div>
 					</div>

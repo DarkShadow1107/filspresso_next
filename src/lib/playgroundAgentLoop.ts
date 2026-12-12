@@ -257,8 +257,9 @@ export class NativeAgentLoop {
 					finally { modelDeadline.dispose(); }
 					ensureActive();
 					if (!response.ok || run.signal.aborted) {
-						const detail = !response.ok && response.transportError ? response.transportError.message : modelDeadline.signal.aborted ? "Model request timed out." : "Model request failed or was unavailable.";
-						return { outcome: "stop", stopMessage: `${detail} No automatic retry was attempted.${state.callsUsed ? " Earlier tool activity remains visible above." : ""}`, request };
+						const fallback = modelDeadline.signal.aborted ? "Model request timed out." : "Model request failed or was unavailable.";
+						const detail = !response.ok && response.transportError ? response.transportError.message : `${fallback} No automatic retry was attempted.`;
+						return { outcome: "stop", stopMessage: `${detail}${state.callsUsed ? " Earlier tool activity remains visible above." : ""}`, request };
 					}
 					return { request, rawReply: response.value, outcome: "continue" };
 				},

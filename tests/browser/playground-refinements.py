@@ -101,7 +101,8 @@ try:
         expect(page.locator("#pgw-conversations")).to_have_count(0)
         page.screenshot(path=str(directory / "navigation-labels.png"), full_page=True)
         page.get_by_role("button", name="Expand navigation labels").click()
-        page.get_by_role("button", name="Open web instructions").click()
+        expect(page.get_by_role("button", name="Open web instructions")).to_have_count(0)
+        page.get_by_role("button", name="Web Playground instructions").click()
         expect(page.get_by_role("heading", name="Using the web Playground")).to_be_visible()
         page.get_by_text("Advanced tools", exact=True).click()
         page.screenshot(path=str(directory / "web-instructions.png"), full_page=True)
@@ -203,7 +204,7 @@ try:
             page.get_by_role("button", name="New conversation", exact=True).click()
             expect(compact).to_be_in_viewport()
             expect(power).to_be_in_viewport()
-            expect(page.get_by_role("button", name="Open web instructions")).to_be_in_viewport()
+            expect(page.get_by_role("button", name="Web Playground instructions")).to_be_in_viewport()
             page.get_by_role("button", name="Attach files", exact=True).click()
             assert_menu_below_nav(page)
             page.keyboard.press("Escape")
@@ -227,6 +228,11 @@ try:
         modes.get_by_role("button", name="Chat").click()
         page.get_by_role("button", name="Send message", exact=True).click()
         expect(page.get_by_text("Fixture paragraph 34.", exact=False)).to_be_visible()
+        page.get_by_role("button", name="Model", exact=True).click()
+        page.get_by_role("menuitemradio", name="LFM 3 Omni 2B", exact=True).click()
+        page.get_by_role("button", name="Context usage", exact=True).click()
+        page.get_by_role("menuitemradio", name="256K", exact=True).click()
+        page.keyboard.press("Escape")
         native_requests, executions, sandbox_requests = [], [], []
         sandbox_id = "00000000-0000-4000-8000-000000000043"
         challenge = {"version": 1, "actionId": str(uuid.uuid4()), "runId": "exec-" + "a" * 24, "sandboxId": sandbox_id,
@@ -237,7 +243,7 @@ try:
             if path.endswith("actions/capabilities"):
                 data = {"version": 1, "enabled": True, "protocol": "actions-v1", "location": "hosted-docker"}
             elif path.endswith("/capabilities"):
-                data = {"version": 1, "protocol": "native-v1", "executesTools": False, "models": ["lfm3_1_7b_q4_k_m"],
+                data = {"version": 1, "protocol": "native-v1", "executesTools": False, "models": ["lfm3_1_7b_q4_k_m", "lfm3_omni_2b_q4_k_m"],
                         "interactionProtocols": ["question-v1"], "conversationProtocol": "completed-turns-v1"}
             elif path.endswith("/turn"):
                 native_requests.append(body)
@@ -268,6 +274,8 @@ try:
         expect(tool.locator("summary")).to_be_in_viewport()
         assert ("POST", "/api/playground/sandbox") in sandbox_requests, "sending an agent prompt should start its isolated workspace automatically"
         assert native_requests[0]["conversation"][0]["message"] == "Remember this shared thread"
+        assert native_requests[0]["input_context_tokens"] == 262144
+        assert native_requests[0]["model"] == "lfm3_omni_2b_q4_k_m" and native_requests[0]["thinking_level"] == "off"
         assert "write_file" in [tool["name"] for tool in native_requests[0]["tools"]]
         assert "run_command" not in [tool["name"] for tool in native_requests[0]["tools"]]
         assert executions == []

@@ -1,9 +1,14 @@
 export const INPUT_CONTEXT_LEVELS = [16_384, 32_768, 65_536, 131_072, 262_144] as const;
+export const MAX_INPUT_CONTEXT = Math.max(...INPUT_CONTEXT_LEVELS);
+
+export function isInputContextLevel(value: unknown): value is (typeof INPUT_CONTEXT_LEVELS)[number] {
+	return INPUT_CONTEXT_LEVELS.some(level => level === value);
+}
 
 /** Input context is independent of the generation's max_tokens/output budget. */
 export function readInputContext(body: Record<string, unknown>): Record<string, unknown> {
 	const input = Number(body.input_context_tokens ?? body.inputContextTokens ?? INPUT_CONTEXT_LEVELS[0]);
-	if (!(INPUT_CONTEXT_LEVELS as readonly number[]).includes(input)) throw new Error("Choose a 16K, 32K, 64K, 128K or 256K input context.");
+	if (!isInputContextLevel(input)) throw new Error("Choose a 16K, 32K, 64K, 128K or 256K input context.");
 	if (body.web_research !== undefined && ![true, false, "true", "false"].includes(body.web_research as boolean | string)) {
 		throw new Error("Internet access must be on or off.");
 	}

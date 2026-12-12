@@ -1,3 +1,4 @@
+import { isInputContextLevel, MAX_INPUT_CONTEXT } from "./input-context";
 import { isQuestionSchema, parseQuestionForm } from "./playground-question-contract";
 /** Native proposals only. No transport field grants permission to execute a tool. */
 export const AGENT_MAX_BYTES = 1_048_576;
@@ -85,7 +86,7 @@ export function validateAgentRequest(raw: unknown, scope: "desktop" | "playgroun
 	requireValue(raw.version === 1 && text(raw.model, 64) && raw.model.length > 0 && (raw.mode === "plan" || raw.mode === "build"));
 	requireValue(text(raw.message, 8000) && raw.message.trim().length > 0 && text(raw.system_prompt ?? "", 2000));
 	requireValue(typeof raw.temperature === "number" && Number.isFinite(raw.temperature) && raw.temperature >= 0 && raw.temperature <= 2 && integer(raw.max_tokens, 1, 16_384));
-	requireValue([16_384, 32_768, 65_536, 131_072].includes(Number(raw.input_context_tokens)) && typeof raw.input_context_tokens === "number");
+	requireValue(isInputContextLevel(raw.input_context_tokens));
 	requireValue(raw.session_uuid === undefined || (typeof raw.session_uuid === "string" && UUID.test(raw.session_uuid)));
 	requireValue(raw.compaction_mode === undefined || (typeof raw.compaction_mode === "string" && ["permissive", "balanced", "aggressive"].includes(raw.compaction_mode)));
 	requireValue(raw.thinking_level === undefined || (typeof raw.thinking_level === "string" && ["off", "default", "low", "medium", "high"].includes(raw.thinking_level)));
@@ -151,7 +152,7 @@ export function validateAgentReply(raw: unknown, request: AgentRequest): AgentRe
 			integer(value.tokensBefore, 0, 2_147_483_647) && integer(value.tokensAfter, 0, 2_147_483_647) && typeof value.compacted === "boolean");
 		const summaryUsage = agentUsage(value.usage);
 		if (value.compacted) requireValue(integer(value.consumedGroups, 1, request.history.length + (request.conversation?.length ?? 0) - 1) && text(value.summary, 32_000) && value.summary.trim() &&
-			Number(value.tokensAfter) < Number(value.tokensBefore) && Number(value.tokensAfter) < Math.min(Math.floor(request.input_context_tokens * ({ permissive: .8, balanced: .65, aggressive: .45 }[String(value.mode)])), 131_072 - request.max_tokens - 256) &&
+			Number(value.tokensAfter) < Number(value.tokensBefore) && Number(value.tokensAfter) < Math.min(Math.floor(request.input_context_tokens * ({ permissive: .8, balanced: .65, aggressive: .45 }[String(value.mode)])), MAX_INPUT_CONTEXT - request.max_tokens - 256) &&
 			summaryUsage && summaryUsage.prompt_tokens <= usage.prompt_tokens && summaryUsage.completion_tokens <= Math.min(Math.floor(request.max_tokens / 4), 2048) && summaryUsage.completion_tokens <= usage.completion_tokens);
 		else requireValue(value.consumedGroups === 0 && value.tokensBefore === value.tokensAfter && value.summary === undefined && value.usage === null);
 		compaction = value as AgentCompaction;

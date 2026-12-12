@@ -98,7 +98,7 @@
 .pgw-topbar { display: flex; justify-content: space-between; align-items: center; gap: 20px; min-height: 62px; padding: 12px 28px; margin: 0; }
 .pgw-wordmark { padding: 0; border: 0; background: transparent; color: #f0d7c2; font-size: 17px !important; font-weight: 600 !important; letter-spacing: -0.4px; white-space: nowrap; }
 .pgw-wordmark span { color: var(--pgw-muted); font-weight: 400; margin-left: 5px; }
-.pgw-topbar-actions { display: flex; align-items: center; gap: 7px; flex: none; }
+.pgw-topbar .playground-download { flex: none; }
 .pgw .pgw-text-button { padding: 6px 0; border: 0; color: var(--pgw-muted); background: transparent; font-size: 12px; text-decoration: none; }
 .pgw .pgw-text-button:hover { color: var(--pgw-text); }
 .pgw .playground-download__button { border-radius: 9px; padding: 9px 13px; border-color: var(--pgw-border); color: #e6d7ca; font-size: 11px; }
@@ -313,7 +313,6 @@
 	.pgw-topbar { min-height: 66px; padding: 13px 16px; gap: 12px; align-items: flex-start; }
 	.pgw-wordmark { font-size: 15px !important; padding-top: 5px; }
 	.pgw-wordmark span { display: none; }
-	.pgw-topbar-actions { gap: 9px; flex-wrap: wrap; justify-content: flex-end; }
 	.pgw .pgw-text-button { font-size: 10px; }
 	.pgw .playground-download__button { padding: 7px 9px; font-size: 9px; }
 	.pgw .playground-download__button svg { display: none; }
@@ -355,7 +354,6 @@
 	.pg-landing .pgm-lineup-meta { padding-left: 26px; }
 }
 @media (max-width: 400px) {
-	.pgw-topbar-actions { gap: 5px; }
 	.pgw-topbar { padding-left: 12px; padding-right: 10px; }
 	.pgw-composer-toolbar { gap: 8px; }
 	.pgw-composer-left { gap: 6px; }
@@ -499,10 +497,24 @@ body:has(.pgw) .header_body { background: #100f10; }
 .pgw .pgw-compaction button:hover:enabled, .pgw .pgw-compaction button[aria-expanded=true] { color: var(--pgw-text); background: #39302b; }
 .pgw .pgw-compaction button:disabled { opacity: .65; }
 .pgw-composer-left .pgw-icon-button { width: 31px; height: 31px; }
-.pgw-modes { display: flex; padding: 2px; margin-left: 4px; background: #141314; border-radius: 9px; }
-.pgw-modes button { border: none; border-radius: 7px; color: var(--pgw-muted); background: transparent; padding: 5px 10px; font-size: 12px; }
+.pgw-modes { display: grid; grid-template-columns: repeat(3, 1fr); position: relative; padding: 2px; margin-left: 4px; background: #141314; border-radius: 9px; }
+.pgw-modes::before {
+	content: "";
+	position: absolute;
+	inset: 2px auto 2px 2px;
+	width: calc((100% - 4px) / 3);
+	border-radius: 7px;
+	background: #38302b;
+	pointer-events: none;
+	transition: transform 220ms cubic-bezier(.22, 1, .36, 1);
+}
+.pgw-modes[data-mode="plan"]::before { transform: translateX(100%); }
+.pgw-modes[data-mode="build"]::before { transform: translateX(200%); }
+.pgw-modes button { position: relative; border: none; border-radius: 7px; color: var(--pgw-muted); background: transparent; padding: 5px 9px; font-size: 12px; transition: color 160ms ease; }
 .pgw-modes button:hover { color: var(--pgw-text); }
-.pgw-modes button[aria-pressed=true] { color: #f3d9c3; background: #38302b; }
+.pgw-modes button[aria-pressed=true] { color: #f3d9c3; }
+.pgw-mode-caption { display: inline-block; animation: pgw-mode-in 180ms ease-out; }
+@keyframes pgw-mode-in { from { opacity: 0; transform: translateY(3px); } }
 .pgw-composer-footnote { justify-content: space-between; margin: 4px 5px 0; font-size: 11px; color: var(--pgw-muted); }
 .pgw-context-levels { display: flex; gap: 2px; margin-block: 9px; }
 .pgw-context-levels button { justify-content: center; padding: 7px 3px; border-radius: 6px; font-size: 11px; }
@@ -603,7 +615,6 @@ body:has(.pgw) .header_body { background: #100f10; }
 .pgw-tool-approval small { color: var(--pgw-muted); margin-right: auto; overflow-wrap: anywhere; }
 @media (max-width: 700px) {
 	.pgw-topbar { padding: 6px 10px; }
-	.pgw-topbar .pgw-icon-button { width: 32px; height: 32px; }
 	.pgw-wordmark { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 	.pgw-topbar > .pgw-picker-trigger { font-size: 12px; }
 	.pgw .playground-download__button { font-size: 0; padding: 8px; gap: 0; }
