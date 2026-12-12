@@ -1,8 +1,8 @@
 import {
-  Controller, Get, HttpCode, HttpStatus,
-  Post, Put, Req, UseGuards,
+  Controller, Get, HttpCode, HttpStatus, Param, ParseIntPipe,
+  Post, Put, Req, Res, UseGuards,
 } from "@nestjs/common";
-import type { Request } from "express";
+import type { Request, Response } from "express";
 import { SubscriptionsService } from "./subscriptions.service";
 import { JwtAuthGuard } from "../common/guards/jwt-auth.guard";
 
@@ -31,6 +31,19 @@ export class SubscriptionsController {
   @UseGuards(JwtAuthGuard) @Get("payments")
   paymentHistory(@Req() req: AuthenticatedRequest) {
     return this.subscriptionsService.paymentHistory(Number(req.user?.id));
+  }
+
+  @UseGuards(JwtAuthGuard) @Get("payments/:id/receipt")
+  async paymentReceipt(
+    @Req() req: AuthenticatedRequest,
+    @Param("id", ParseIntPipe) id: number,
+    @Res() res: Response,
+  ): Promise<void> {
+    const pdf = await this.subscriptionsService.getPaymentReceipt(Number(req.user?.id), id);
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename="subscription-receipt-${id}.pdf"`);
+    res.setHeader("Cache-Control", "no-store");
+    res.send(pdf);
   }
 
   @UseGuards(JwtAuthGuard) @Post() @HttpCode(HttpStatus.CREATED)

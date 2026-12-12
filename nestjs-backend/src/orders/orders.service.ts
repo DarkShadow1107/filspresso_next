@@ -431,9 +431,10 @@ export class OrdersService {
           [accountId],
         ),
         client.query(
-          `SELECT COALESCE(SUM(CASE WHEN payment_status = 'paid' THEN amount_ron
-                                    WHEN payment_status = 'refunded' THEN -ABS(amount_ron)
-                                    ELSE 0 END), 0) AS subscription_total
+          `SELECT COALESCE(SUM(CASE
+                      WHEN payment_status = 'paid' THEN COALESCE(original_amount / NULLIF(exchange_rate, 0), amount_ron)
+                      WHEN payment_status = 'refunded' THEN -ABS(COALESCE(original_amount / NULLIF(exchange_rate, 0), amount_ron))
+                      ELSE 0 END), 0) AS subscription_total
              FROM subscription_payments WHERE account_id = $1`,
           [accountId],
         ),

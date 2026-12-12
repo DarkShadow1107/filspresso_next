@@ -599,6 +599,21 @@
 	opacity: 0.45;
 	cursor: default;
 }
+.billing-receipt {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	padding: 5px 8px;
+	border: 1px solid rgba(196, 167, 125, 0.35);
+	border-radius: 6px;
+	background: rgba(196, 167, 125, 0.08);
+	color: #d9bd96;
+	font: inherit;
+	font-size: 0.75rem;
+	cursor: pointer;
+}
+.billing-receipt:hover:not(:disabled) { border-color: #c4a77d; color: #ffdba8; }
+.billing-receipt:disabled { opacity: 0.55; cursor: wait; }
 .subscription-payments {
 	margin-bottom: 1.5rem;
 }

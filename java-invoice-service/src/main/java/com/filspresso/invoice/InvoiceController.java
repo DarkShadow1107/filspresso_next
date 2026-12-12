@@ -72,7 +72,7 @@ public class InvoiceController {
         InvoiceRequest normalized = request.normalized();
         byte[] pdf = buildPdf(normalized);
 
-        String fileName = "invoice-" + normalized.orderNumber().replaceAll("[^a-zA-Z0-9-_]", "") + ".pdf";
+        String fileName = (normalized.subscriptionReceipt() ? "receipt-" : "invoice-") + normalized.orderNumber().replaceAll("[^a-zA-Z0-9-_]", "") + ".pdf";
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_PDF);
@@ -141,12 +141,12 @@ public class InvoiceController {
         Font invoiceLabel = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 16, Color.BLACK);
         Font invoiceSub = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 9.5f, Color.BLACK);
 
-        Paragraph inv = new Paragraph("INVOICE", invoiceLabel);
+        Paragraph inv = new Paragraph(req.documentTitle(), invoiceLabel);
         inv.setAlignment(Element.ALIGN_RIGHT);
         inv.setSpacingAfter(6);
         invoiceCell.addElement(inv);
 
-        Paragraph orderRef = new Paragraph("Order no: " + req.orderNumber(), invoiceSub);
+        Paragraph orderRef = new Paragraph(req.referenceLabel() + ": " + req.orderNumber(), invoiceSub);
         orderRef.setAlignment(Element.ALIGN_RIGHT);
         orderRef.setSpacingAfter(0);
         invoiceCell.addElement(orderRef);
@@ -209,8 +209,8 @@ public class InvoiceController {
         meta.setBorderColor(new Color(220, 220, 220));
         meta.setBackgroundColor(new Color(250, 246, 240));
         meta.setPadding(12);
-        meta.addElement(metaLine("Order date", req.orderDate()));
-        meta.addElement(metaLine("Status", req.status().toUpperCase()));
+        meta.addElement(metaLine(req.subscriptionReceipt() ? "Payment date" : "Order date", req.orderDate()));
+        meta.addElement(metaLine(req.subscriptionReceipt() ? "Payment status" : "Status", req.status().toUpperCase()));
         addPaymentMetaLine(meta, req);
 
         grid.addCell(customer);
@@ -452,19 +452,31 @@ public class InvoiceController {
         BigDecimal vatAmount = vatAmountRon(req);
         BigDecimal chargedTotal = chargedTotal(req);
 
-        addTotalLine(totals, "Subtotal A", money(subtotalA, req.baseCurrencyCode()), false);
-        if (discountAmount.compareTo(BigDecimal.ZERO) > 0) {
-            addTotalLine(totals, "Discount", "- " + money(discountAmount, req.baseCurrencyCode()), false);
-        }
-        addTotalLine(totals, "Subtotal B", money(subtotalB, req.baseCurrencyCode()), false);
+        if (req.subscriptionReceipt()) {
+            addTotalLine(totals, "Plan price", money(subtotalA, req.baseCurrencyCode()), false);
+            if (discountAmount.compareTo(BigDecimal.ZERO) > 0) {
+                addTotalLine(totals, "Discount", "- " + money(discountAmount, req.baseCurrencyCode()), false);
+            }
+            if (exchangeTax.compareTo(BigDecimal.ZERO) > 0) {
+                addTotalLine(totals, "Conversion tax (" + req.conversionFeePercent().setScale(2, RoundingMode.HALF_UP).toPlainString() + "%)", money(exchangeTax, req.baseCurrencyCode()), false);
+            }
+            addTotalLine(totals, "RON equivalent", money(totalBeforeVat, req.baseCurrencyCode()), false);
+            addTotalLine(totals, "Paid total", money(chargedTotal, req.currencyCode()), true);
+        } else {
+            addTotalLine(totals, "Subtotal A", money(subtotalA, req.baseCurrencyCode()), false);
+            if (discountAmount.compareTo(BigDecimal.ZERO) > 0) {
+                addTotalLine(totals, "Discount", "- " + money(discountAmount, req.baseCurrencyCode()), false);
+            }
+            addTotalLine(totals, "Subtotal B", money(subtotalB, req.baseCurrencyCode()), false);
 
-        if (exchangeTax.compareTo(BigDecimal.ZERO) > 0) {
-            addTotalLine(totals, "Exchange tax (" + req.conversionFeePercent().setScale(2, RoundingMode.HALF_UP).toPlainString() + "%)", money(exchangeTax, req.baseCurrencyCode()), false);
-        }
+            if (exchangeTax.compareTo(BigDecimal.ZERO) > 0) {
+                addTotalLine(totals, "Exchange tax (" + req.conversionFeePercent().setScale(2, RoundingMode.HALF_UP).toPlainString() + "%)", money(exchangeTax, req.baseCurrencyCode()), false);
+            }
 
-        addTotalLine(totals, "Total", money(totalBeforeVat, req.baseCurrencyCode()), false);
-        addTotalLine(totals, "VAT (21%)", money(vatAmount, req.baseCurrencyCode()), false);
-        addTotalLine(totals, "Charged total", money(chargedTotal, req.currencyCode()), true);
+            addTotalLine(totals, "Total", money(totalBeforeVat, req.baseCurrencyCode()), false);
+            addTotalLine(totals, "VAT (21%)", money(vatAmount, req.baseCurrencyCode()), false);
+            addTotalLine(totals, "Charged total", money(chargedTotal, req.currencyCode()), true);
+        }
 
         doc.add(totals);
     }
@@ -555,6 +567,11 @@ public class InvoiceController {
     }
 
     private BigDecimal chargedTotal(InvoiceRequest req) {
+        // The ledger's charged total is the receipt of what happened. Recomputing it
+        // from the RON subtotal and a rate can differ by cents after rounding.
+        if (req.chargedTotal().compareTo(BigDecimal.ZERO) > 0) {
+            return req.chargedTotal().setScale(2, RoundingMode.HALF_UP);
+        }
         BigDecimal totalBeforeVat = totalBeforeVatRon(req);
         if ("RON".equalsIgnoreCase(req.currencyCode()) || req.exchangeRate().compareTo(BigDecimal.ONE) == 0) {
             return totalBeforeVat.setScale(2, RoundingMode.HALF_UP);
@@ -792,7 +809,10 @@ public class InvoiceController {
             BigDecimal chargedTax,
             BigDecimal chargedTotal,
             Boolean includeProductView,
-            List<InvoiceItem> items
+            List<InvoiceItem> items,
+            String documentTitle,
+            String referenceLabel,
+            Boolean subscriptionReceipt
     ) {
         InvoiceRequest normalized() {
             List<InvoiceItem> normalizedItems = items == null ? List.of() : items.stream().map(InvoiceItem::normalized).toList();
@@ -830,7 +850,10 @@ public class InvoiceController {
                     nonNull(chargedTax),
                     nonNull(chargedTotal),
                     includeProductView == null || includeProductView,
-                    normalizedItems
+                    normalizedItems,
+                    safe(documentTitle, "INVOICE"),
+                    safe(referenceLabel, "Order no"),
+                    subscriptionReceipt != null && subscriptionReceipt
             );
         }
 

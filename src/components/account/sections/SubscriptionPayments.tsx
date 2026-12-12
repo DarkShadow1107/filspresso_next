@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import RefreshIcon from "@/icons/refresh-icon";
-import { CreditCard } from "@/icons";
+import { CreditCard, FileDescriptionIcon } from "@/icons";
 
 /**
  * What this account has paid for its subscription.
@@ -71,6 +71,7 @@ export default function SubscriptionPayments({ className }: { className?: string
 	const [error, setError] = useState<string | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [nonce, setNonce] = useState(0);
+	const [downloadingReceiptId, setDownloadingReceiptId] = useState<number | null>(null);
 
 	useEffect(() => {
 		let cancelled = false;
@@ -96,21 +97,51 @@ export default function SubscriptionPayments({ className }: { className?: string
 		};
 	}, [nonce]);
 
-	const summary = useMemo(() => {
-		const paid = payments.filter((payment) => payment.paymentStatus === "paid");
-		const totals = new Map<string, number>();
-		let settledRon = 0;
-		let equivalentRon = 0;
-		for (const payment of paid) {
-			const code = String(payment.originalCurrency || payment.currency || "RON").toUpperCase();
-			const amount = Number(payment.originalAmount ?? payment.amountRon) || 0;
-			totals.set(code, (totals.get(code) ?? 0) + amount);
-			settledRon += Number(payment.amountRon) || 0;
-			equivalentRon += payment.originalAmount && payment.exchangeRate
-				? payment.originalAmount / payment.exchangeRate
-				: Number(payment.amountRon) || 0;
+	const downloadReceipt = async (payment: Payment) => {
+		setDownloadingReceiptId(payment.id);
+		try {
+			const response = await fetch(`/api/subscriptions/payments/${payment.id}/receipt`, {
+				credentials: "include",
+				cache: "no-store",
+			});
+			if (!response.ok) {
+				const body = await response.json().catch(() => ({})) as { error?: string; message?: string };
+				throw new Error(body.message || body.error || `Receipt request failed (${response.status})`);
+			}
+			const blob = await response.blob();
+			const url = URL.createObjectURL(blob);
+			const link = document.createElement("a");
+			link.href = url;
+			link.download = `filspresso-subscription-receipt-${payment.id}.pdf`;
+			document.body.appendChild(link);
+			link.click();
+			link.remove();
+			URL.revokeObjectURL(url);
+		} catch (failure) {
+			setError(failure instanceof Error ? failure.message : "Could not download this receipt.");
+		} finally {
+			setDownloadingReceiptId(null);
 		}
-		return { settledRon, equivalentRon, totals: [...totals.entries()] };
+	};
+
+	const summary = useMemo(() => {
+		const settled = payments.filter((payment) => payment.paymentStatus === "paid" || payment.paymentStatus === "refunded");
+		const totals = new Map<string, number>();
+		let ledgerRon = 0;
+		let paidRon = 0;
+		for (const payment of settled) {
+			const sign = payment.paymentStatus === "refunded" ? -1 : 1;
+			const ledger = Math.abs(Number(payment.amountRon) || 0);
+			const original = Math.abs(Number(payment.originalAmount ?? ledger) || 0);
+			const effectiveRon = payment.originalAmount && payment.exchangeRate
+				? original / payment.exchangeRate
+				: ledger;
+			const code = String(payment.originalCurrency || payment.currency || "RON").toUpperCase();
+			totals.set(code, (totals.get(code) ?? 0) + sign * original);
+			ledgerRon += sign * ledger;
+			paidRon += sign * effectiveRon;
+		}
+		return { ledgerRon, paidRon, totals: [...totals.entries()] };
 	}, [payments]);
 
 	return (
@@ -140,15 +171,19 @@ export default function SubscriptionPayments({ className }: { className?: string
 				{payments.length > 0 && (
 					<div className="billing-summary" aria-label="Payment totals">
 						<div>
-							<span>Total settled</span>
-							<strong>{money(summary.settledRon, "RON")}</strong>
+							<span>Total paid (RON equivalent)</span>
+							<strong>{money(summary.paidRon, "RON")}</strong>
 						</div>
 						<div>
-							<span>Total paid</span>
+							<span>Ledger (RON)</span>
+							<strong>{money(summary.ledgerRon, "RON")}</strong>
+						</div>
+						<div>
+							<span>Charged by currency</span>
 							<strong>{summary.totals.length ? summary.totals.map(([code, value]) => money(value, code)).join(" · ") : money(0, "RON")}</strong>
 						</div>
 						{summary.totals.some(([code]) => code !== "RON") && (
-							<small>RON equivalent at the rates recorded with each payment: {money(summary.equivalentRon, "RON")}</small>
+							<small>The RON equivalent uses the exchange rate recorded with each payment, not today's rate.</small>
 						)}
 					</div>
 				)}
@@ -168,6 +203,7 @@ export default function SubscriptionPayments({ className }: { className?: string
 								<th scope="col">Card used</th>
 								<th scope="col">Paid</th>
 								<th scope="col">Payment</th>
+								<th scope="col">Receipt</th>
 								<th scope="col">Access</th>
 							</tr>
 						</thead>
@@ -204,6 +240,22 @@ export default function SubscriptionPayments({ className }: { className?: string
 											<span className={`billing-status ${PAYMENT_TONE[p.paymentStatus] ?? "pay-muted"}`}>
 												{p.paymentStatus}
 											</span>
+										</td>
+										<td>
+											{p.paymentStatus === "paid" || p.paymentStatus === "refunded" ? (
+												<button
+													type="button"
+													className="billing-receipt"
+													disabled={downloadingReceiptId === p.id}
+													onClick={() => void downloadReceipt(p)}
+													aria-label={`Download receipt for payment ${p.id}`}
+												>
+													<FileDescriptionIcon size={13} />
+													{downloadingReceiptId === p.id ? "Generating…" : "PDF"}
+												</button>
+											) : (
+												<span className="billing-cell-sub">Not available</span>
+											)}
 										</td>
 										<td>
 											<span className="billing-status pay-ok">

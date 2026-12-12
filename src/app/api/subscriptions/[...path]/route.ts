@@ -26,7 +26,9 @@ function subscriptionFallback() {
 export async function GET(request: NextRequest, context: { params: Promise<{ path?: string[] }> }) {
 	const path = await backendPath(context.params);
 	return proxyBackendRequest(request, path, {
-		timeoutMs: 1800,
+		// PDF rendering happens in the Java invoice service; the ordinary metadata
+		// deadline is far too short for it.
+		timeoutMs: path.endsWith("/receipt") ? 20_000 : 1800,
 		fallback: path === "/api/subscriptions" ? subscriptionFallback : undefined,
 	});
 }

@@ -7,6 +7,9 @@ import {
 import { DatabaseService } from "../database/database.service";
 import { ChargeProvider } from "../billing/charge-provider";
 import { FxRatesService } from "../orders/fx-rates.service";
+import { fetchBounded } from "../common/utils/httpClient";
+import * as serviceAssertionUtils from "../common/utils/serviceAssertions";
+import * as serviceContracts from "../common/utils/serviceContracts";
 
 export const SUBSCRIPTION_PRICES: Record<string, Record<string, number>> = {
   free: { monthly: 0, annual: 0 },
@@ -706,6 +709,113 @@ export class SubscriptionsService {
       await client.query("UPDATE user_subscriptions SET auto_renew=$1, updated_at=NOW() WHERE id=$2", [newAutoRenew, result.rows[0].id]);
       return { message: newAutoRenew ? "Auto-renewal enabled" : "Auto-renewal disabled", auto_renew: newAutoRenew };
     } finally { client.release(); }
+  }
+
+  private createInvoiceAssertion(): string {
+    const privateKey = String(process.env.SERVICE_ASSERTION_PRIVATE_KEY || "");
+    if (!privateKey) return "";
+    try {
+      return serviceAssertionUtils.issueServiceAssertion({
+        privateKeyPem: privateKey,
+        issuer: String(process.env.SERVICE_ASSERTION_ISSUER || "filspresso-backend"),
+        subject: String(process.env.SERVICE_ASSERTION_SUBJECT || "backend"),
+        scope: "service-invoice:render",
+        ttlSeconds: Math.min(Math.max(Number.parseInt(process.env.SERVICE_ASSERTION_TTL_SECONDS || "120", 10) || 120, 30), 600),
+      }).token;
+    } catch { return ""; }
+  }
+
+  /**
+   * Render one subscription payment as a receipt through the same Java PDF service
+   * the order invoice uses. The payment row is the source of truth: a receipt must
+   * survive the subscription row being deleted or replaced.
+   */
+  async getPaymentReceipt(accountId: number, paymentId: number): Promise<Buffer> {
+    if (!Number.isSafeInteger(paymentId) || paymentId <= 0) throw new BadRequestException({ error: "Invalid payment id" });
+    const pool = this.db.getPool();
+    const result = await pool.query(
+      `SELECT p.id, p.tier, p.billing_cycle, p.amount_ron, p.currency, p.payment_status, p.reference, p.created_at,
+              p.original_amount, p.original_currency, p.exchange_rate, p.conversion_fee_percent,
+              a.name AS account_name, a.email AS account_email,
+              COALESCE(c.card_last_four, p.card_last_four_snapshot) AS card_last_four,
+              COALESCE(c.card_type, p.card_type_snapshot) AS card_type
+         FROM subscription_payments p
+         JOIN accounts a ON a.id = p.account_id
+         LEFT JOIN user_cards c ON c.id = p.card_id
+        WHERE p.id = $1 AND p.account_id = $2 LIMIT 1`,
+      [paymentId, accountId],
+    );
+    const payment = result.rows[0] as Record<string, unknown> | undefined;
+    if (!payment) throw new NotFoundException({ error: "Payment not found" });
+    const status = String(payment.payment_status || "");
+    if (!["paid", "refunded"].includes(status)) {
+      throw new BadRequestException({ error: "A receipt is available only for paid or refunded payments" });
+    }
+    const refunded = status === "refunded";
+    const ledgerRon = Math.abs(Number(payment.amount_ron) || 0);
+    const original = payment.original_amount == null ? ledgerRon : Math.abs(Number(payment.original_amount) || 0);
+    const rate = Number(payment.exchange_rate) > 0 ? Number(payment.exchange_rate) : 1;
+    const fee = Math.max(0, Number(payment.conversion_fee_percent) || 0);
+    const currency = String(payment.original_currency || payment.currency || "RON").toUpperCase();
+    const cardType = String(payment.card_type || "").trim();
+    const lastFour = /^\d{4}$/.test(String(payment.card_last_four || "")) ? String(payment.card_last_four) : "";
+    const tier = String(payment.tier || "Subscription").replace(/^./, (value) => value.toUpperCase());
+    const cycle = payment.billing_cycle === "annual" ? "annual" : "monthly";
+    const reference = String(payment.reference || `SUB-${payment.id}`).slice(0, 96);
+    const payload = {
+      invoiceNumber: `SUB-${payment.id}`,
+      orderNumber: reference,
+      orderDate: new Date(payment.created_at as string | number | Date).toISOString(),
+      generatedAt: new Date().toISOString(),
+      status,
+      destinationCountry: "Romania",
+      customerName: String(payment.account_name || "Filspresso Customer"),
+      customerEmail: String(payment.account_email || "-"),
+      billingAddress: "",
+      shippingAddress: "",
+      paymentSummary: `${cardType || "Card"}${lastFour ? ` •••• ${lastFour}` : ""}`,
+      paymentCardType: cardType,
+      paymentCardLastFour: lastFour,
+      paymentCardLogo: "",
+      baseCurrencyCode: "RON",
+      currencyCode: currency,
+      exchangeRate: rate,
+      conversionFeePercent: fee,
+      subtotal: ledgerRon,
+      discountAmount: 0,
+      shippingCost: 0,
+      tax: 0,
+      total: ledgerRon,
+      chargedSubtotal: original,
+      chargedShippingCost: 0,
+      chargedTax: Math.max(0, original - ledgerRon * rate),
+      chargedTotal: original,
+      includeProductView: false,
+      items: [{ name: `${refunded ? "Refund - " : ""}${tier} subscription (${cycle})`, quantity: 1, unitPrice: ledgerRon, totalPrice: ledgerRon }],
+      documentTitle: refunded ? "REFUND RECEIPT" : "SUBSCRIPTION RECEIPT",
+      referenceLabel: "Payment ref",
+      subscriptionReceipt: true,
+    };
+    serviceContracts.assertServiceContract("invoice_render_request_v1", payload);
+    const assertion = this.createInvoiceAssertion();
+    if (String(process.env.INVOICE_REQUIRE_SERVICE_ASSERTION || "true").toLowerCase() === "true" && !assertion) {
+      throw new ServiceUnavailableException({ error: "Invoice service assertion required but unavailable" });
+    }
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json", Accept: "application/pdf", "Accept-Encoding": "identity",
+      "x-service-name": "filspresso-backend",
+    };
+    if (assertion) headers["x-service-assertion"] = assertion;
+    let response: Response;
+    try {
+      response = await fetchBounded(`${String(process.env.INVOICE_SERVICE_URL || "http://localhost:8082").replace(/\/+$/, "")}/api/invoices/render`, {
+        method: "POST", headers, body: JSON.stringify(payload), timeoutMs: 10_000, maxBytes: 8 * 1024 * 1024, redirect: "error",
+      });
+    } catch {
+      throw new ServiceUnavailableException({ error: "Receipt generation failed" });
+    }
+    if (!response.ok) throw new ServiceUnavailableException({ error: "Receipt generation failed" });
+    return Buffer.from(await response.arrayBuffer());
   }
 
   /**
