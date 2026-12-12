@@ -250,14 +250,27 @@ export class HostedAgentWorkspace {
 			events: [...this.state.events, { kind: "message", text: "New conversation boundary: prior model context was explicitly cleared. Sandbox files are retained; no approvals are retained." }].slice(-256) as AgentLoopEvent[] });
 		return true;
 	}
+	/** Keep completed native tool groups only for an uninterrupted thread. The UI
+	 * checks the exact message IDs, checkpoint, mode and sandbox before resuming. */
+	continueActiveThread(): boolean {
+		if (!this.conversation.length || !this.state.workspace || this.active || this.state.requiresReset || this.state.quarantined) return false;
+		const groups = this.conversation.reduce((n, turn) => n + 1 + turn.history.length, 0);
+		if (groups >= 23 || this.conversation.length >= 16 || JSON.stringify(this.conversation).length > 196608)
+			throw new Error("Agent context limit reached. Use Compact now before continuing.");
+		this.resetRunState();
+		return true;
+	}
 	/** Idle-only import of the shared visible thread. No call/result or approval is restored. */
 	continueFromTranscript(turns: readonly NativeConversationTurn[]): boolean {
 		if (this.active || this.state.creationPending || this.state.quarantined || this.state.requiresReset || turns.length >= 16 ||
 			JSON.stringify(turns).length > 196608 || turns.some(turn => turn.history.length || !turn.message.trim() || turn.message.length > 8000 || turn.text.length > 32768)) return false;
-		this.consent.clear(); this.questions.dismiss(); this.queued = null;
-		this.conversation = JSON.parse(JSON.stringify(turns)); this.conversationKey = null;
-		this.publish({ ...this.state, events: [], conversationTurns: turns.length, queuedPrompt: null, pendingApproval: null, pendingQuestion: null });
+		this.conversation = JSON.parse(JSON.stringify(turns));
+		this.resetRunState();
 		return true;
+	}
+	private resetRunState() {
+		this.consent.clear(); this.questions.dismiss(); this.queued = null; this.conversationKey = null;
+		this.publish({ ...this.state, events: [], conversationTurns: this.conversation.length, queuedPrompt: null, pendingApproval: null, pendingQuestion: null });
 	}
 	async uploadReviewedFile(file: ProjectFile, reviewed: boolean): Promise<void> {
 		const workspace = this.state.workspace;

@@ -1,7 +1,7 @@
 import { CONTEXT_LEVELS, isPlaygroundModelKey, isSelectablePlaygroundModelKey, type ModelKey } from "@/lib/modelAccess";
 import { compactionMode, type CompactionMode, type ContextState } from "@/lib/playgroundContext";
 import type { SourceContext } from "@/components/playground/PlaygroundSources";
-import type { DocumentFrame } from "@/lib/playgroundDocuments";
+import { isDocumentFrame, type DocumentFrame } from "@/lib/playgroundDocuments";
 
 /**
  * Client access to the server's durable Playground sessions (see
@@ -71,7 +71,7 @@ export function transcriptFromRow(value: unknown): SavedMessage[] | null {
 		for (const key of ["seconds", "outputTokens", "inputTokens"] as const) if (typeof item[key] === "number" && Number.isFinite(item[key]) && item[key] >= 0) message[key] = item[key];
 		if (Array.isArray(item.sources)) message.sources = item.sources.filter((source): source is SourceContext => isRecord(source) && typeof source.name === "string" && typeof source.kind === "string" && typeof source.text === "string");
 		if (Array.isArray(item.webSources)) message.webSources = item.webSources.filter((source): source is { title: string; url: string; snippet: string } => isRecord(source) && typeof source.title === "string" && typeof source.url === "string" && /^https?:\/\//i.test(source.url) && typeof source.snippet === "string");
-		if (Array.isArray(item.documents)) message.documents = item.documents.filter((doc): doc is DocumentFrame => isRecord(doc) && typeof doc.id === "string" && typeof doc.name === "string" && typeof doc.bytes === "number");
+		if (Array.isArray(item.documents)) message.documents = item.documents.filter(isDocumentFrame);
 		if (Array.isArray(item.tools)) message.tools = item.tools.filter((tool): tool is SavedToolActivity => isRecord(tool) && typeof tool.id === "string" && typeof tool.name === "string" && typeof tool.arguments === "string" && (tool.status === "proposed" || tool.status === "finished") && (tool.result === undefined || typeof tool.result === "string"));
 		return message;
 	});

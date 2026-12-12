@@ -23,16 +23,25 @@ function ToolPayload({ label, text }: { label: string; text: string }) {
 	</>;
 }
 
-export default function LlamaToolActivity({ tool, pending }: { tool: SavedToolActivity; pending?: string }) {
+export default function LlamaToolActivity({ tool, pending, recoverMarkdown }: {
+	tool: SavedToolActivity;
+	pending?: string;
+	recoverMarkdown?: (name: string, text: string) => void;
+}) {
 	const name = tool.name === "research_web" ? "Web Search & Read" : tool.name.replaceAll("_", " ").replace(/\b\w/g, letter => letter.toUpperCase());
 	const receipt = /^(Refused|Exit (-?\d+))(?: · (\d+) ms)?(?: · output clipped)?(?:\n|$)/.exec(tool.result ?? "");
 	const status = tool.status === "proposed" ? pending || "Proposed · not run"
 		: receipt?.[1] === "Refused" ? "Refused" : receipt?.[2] && receipt[2] !== "0" ? "Failed" : "Finished";
 	const result = tool.result?.slice(receipt?.[0].length ?? 0);
 	let target = "";
+	let markdown = "";
 	try {
 		const args = JSON.parse(tool.arguments);
 		target = ["path", "query", "url", "name", "command", "id"].map(key => args?.[key]).find(value => typeof value === "string") ?? "";
+		// Older Build versions wrote Markdown into an expiring workspace. Recover
+		// the original text from the transcript without replaying the action.
+		if (tool.name === "write_file" && tool.status === "finished" && receipt?.[2] === "0" &&
+			/\.md$/i.test(target) && typeof args.text === "string" && args.text.trim()) markdown = args.text;
 	} catch { /* Keep malformed saved arguments inspectable. */ }
 	return <details className="pgw-tool-activity">
 		<summary aria-label={`${name}: ${status}${target ? ` · ${target.slice(0, 100)}` : ""}`} data-state={status}>
@@ -46,6 +55,8 @@ export default function LlamaToolActivity({ tool, pending }: { tool: SavedToolAc
 		<div className="pgw-tool-content">
 			<code>{tool.name}</code>
 			{receipt && <small>{receipt[0].trim()}</small>}
+			{markdown && recoverMarkdown && <button type="button" className="pgw-outlined-button"
+				onClick={() => recoverMarkdown(target.split("/").at(-1)!.slice(0, -3), markdown)}>Save as PDF</button>}
 			<ToolPayload label="Arguments" text={tool.arguments} />
 			{result ? <ToolPayload label="Result" text={result} /> : <p>{tool.status === "finished" ? "No output." : pending || "This proposal was not executed."}</p>}
 		</div>

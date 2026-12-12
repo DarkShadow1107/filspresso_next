@@ -1,12 +1,13 @@
 import { BadRequestException, ConflictException, HttpException, Injectable, Logger, NotFoundException, ServiceUnavailableException, type OnModuleInit, type OnModuleDestroy } from "@nestjs/common";
 import * as crypto from "crypto";
 import { DatabaseService } from "../database/database.service";
-import { PlaygroundAgentTicketsService, actionDigest, executableCall, isAgentWorkspacePath } from "./playground-agent-tickets.service";
+import { PlaygroundAgentTicketsService, actionDigest, executableCall, isAgentWorkspacePath, webActionAllowed } from "./playground-agent-tickets.service";
 import { PlaygroundSandboxService } from "./playground-sandbox.service";
 import { PlaygroundRunEventsService, type RunEventKind } from "./playground-run-events.service";
 import { DesktopWebService } from "./desktop-web.service";
 import { sanitizeSearchResults } from "./playground-chat-tools";
 import { PlaygroundDocumentsService, InvalidDocumentInputError } from "./playground-documents.service";
+import { exportLines, type ExportFormat } from "./playground-document-export";
 
 /** Small relevance window, never instructions or a substitute for the full source. */
 export function researchExcerpt(text: string, query: string, limit = 2200): string {
@@ -71,9 +72,8 @@ export class PlaygroundAgentActionsService implements OnModuleInit, OnModuleDest
 		let verified;
 		try { verified = this.tickets.verify(raw.ticket, account, raw.call); } catch { throw new BadRequestException({ error: "INVALID_MODEL_ACTION_TICKET" }); }
 		const { claims, proposal } = verified;
-		// This service is exposed by the web action controller. A desktop-scoped ticket
-		// must not turn that hosted workspace into a web command executor either.
-		if (proposal.call.name === "run_command") throw new BadRequestException({ error: "WEB_AGENT_COMMANDS_DISABLED" });
+		// Also reject desktop tickets for operations outside the web tool set.
+		if (!webActionAllowed(proposal)) throw new BadRequestException({ error: "WEB_AGENT_ACTION_DISABLED" });
 		const owned = await this.sandboxes.request(account, "GET", `/sandboxes/${raw.sandboxId}`, undefined, signal);
 		if (owned.id !== raw.sandboxId || owned.location !== "hosted-docker" || owned.policyVersion !== 2) throw new ServiceUnavailableException({ error: "AGENT_SANDBOX_NOT_QUALIFIED" });
 		signal?.throwIfAborted();
@@ -97,7 +97,7 @@ export class PlaygroundAgentActionsService implements OnModuleInit, OnModuleDest
 		const previous = found.rows[0]; if (!previous) throw new NotFoundException();
 		let proposal;
 		try { proposal = executableCall(raw.call, previous.mode); } catch { throw new BadRequestException({ error: "INVALID_AGENT_ACTION" }); }
-		if (proposal.call.name === "run_command") throw new BadRequestException({ error: "WEB_AGENT_COMMANDS_DISABLED" });
+		if (!webActionAllowed(proposal)) throw new BadRequestException({ error: "WEB_AGENT_ACTION_DISABLED" });
 		if (!this.tickets.modelEnabled(previous.model_key) || previous.sandbox_id !== raw.sandboxId || previous.tool_call_id !== proposal.call.id || previous.tool_name !== proposal.call.name || previous.effect !== proposal.effect || previous.arguments_sha256 !== actionDigest(proposal.call)) throw new ConflictException({ error: "AGENT_ACTION_CHANGED" });
 		if (raw.approved) {
 			const owned = await this.sandboxes.request(account, "GET", `/sandboxes/${previous.sandbox_id}`, undefined, signal);
@@ -194,11 +194,6 @@ export class PlaygroundAgentActionsService implements OnModuleInit, OnModuleDest
 					if (!(error instanceof HttpException) || error.getStatus() !== 400) throw error;
 					result = { stdout: "", stderr: "Read refused: file is missing, binary, too large or not a regular workspace file.", exitCode: 1, timedOut: false };
 				}
-			} else if (proposal.call.name === "write_file") {
-				const path = arg("path"), text = arg("text");
-				const body = await this.sandboxes.request(account, "PUT", `/sandboxes/${row.sandbox_id}/file`, { path, text }, signal);
-				if (body.path !== path || body.bytes !== Buffer.byteLength(text, "utf8")) throw new Error("Invalid file write receipt.");
-				result = { stdout: "Workspace file saved.", stderr: "", exitCode: 0, timedOut: false };
 			} else if (proposal.call.name === "list_documents") {
 				if (!this.documents) throw new Error("Account documents are unavailable.");
 				const listing = await this.documents.list(account, 50);
@@ -213,17 +208,16 @@ export class PlaygroundAgentActionsService implements OnModuleInit, OnModuleDest
 			} else if (proposal.call.name === "save_document") {
 				if (!this.documents) throw new Error("Account documents are unavailable.");
 				try {
-					const saved = await this.documents.create(account, { name: arg("name"), content: arg("content"), runId: row.model_run_id });
-					result = { stdout: JSON.stringify({ id: saved.id, name: saved.name, content_bytes: saved.content_bytes }), stderr: "", exitCode: 0, timedOut: false };
+					const format = arg("format").toLowerCase() as ExportFormat;
+					const name = arg("name").trim().replace(/\.(md|pdf|docx|xlsx|pptx)$/i, "");
+					exportLines(name, arg("content"), format);
+					const saved = await this.documents.create(account, { name, content: arg("content"), runId: row.model_run_id });
+					result = { stdout: JSON.stringify({ id: saved.id, name: saved.name, content_bytes: saved.content_bytes, format }), stderr: "", exitCode: 0, timedOut: false };
 				} catch (error) {
-					if (!(error instanceof InvalidDocumentInputError)) throw error;
+					if (!(error instanceof InvalidDocumentInputError || error instanceof BadRequestException)) throw error;
 					result = { stdout: "", stderr: "The document was not saved. Check the document limit and content requirements.", exitCode: 1, timedOut: false };
 				}
-			} else {
-				if (!this.documents) throw new Error("Account documents are unavailable.");
-				const deleted = await this.documents.delete(account, arg("id"), arg("name"));
-				result = { stdout: deleted ? "Account document deleted." : "No account document with that ID was found.", stderr: deleted ? "" : "Not found.", exitCode: deleted ? 0 : 1, timedOut: false };
-			}
+			} else throw new Error("Unsupported web action.");
 			signal?.throwIfAborted();
 			if (result.timedOut) throw new Error("Workload was stopped or did not quiesce.");
 			const durationMs = Math.round(performance.now() - started);

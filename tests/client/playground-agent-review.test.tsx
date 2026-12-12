@@ -23,7 +23,7 @@ test("review starts closed and capability checks never generate paid turns", asy
 
 test("fixed Plan/Build registries never constitute execution authority or invented results", () => {
 	assert.deepEqual(proposalReviewTools("plan").map(tool => [tool.name, tool.effect]), [["read_file", "read_only"]]);
-	assert.deepEqual(proposalReviewTools("build").map(tool => tool.name), ["read_file", "write_file", "run_command"]);
+	assert.deepEqual(proposalReviewTools("build").map(tool => tool.name), ["read_file", "save_document"]);
 	const request = buildProposalReview({ ...context, sessionUuid: "00000000-0000-4000-8000-000000000001" }, "build", "  Propose a fix.  ");
 	assert.equal(request.message, "Propose a fix."); assert.deepEqual(request.history, []);
 	assert.match(request.system_prompt!, /No workspace is connected/); assert.equal("approved" in request, false);
@@ -84,8 +84,7 @@ test("a cancelled turn cannot overwrite or unlock a newer active turn", async ()
 });
 
 test("Build proposals and answer-only replies remain single-turn inert results", async () => {
-	const calls = [{ id: "write_1", name: "write_file", arguments: '{"path":"src/main.py","text":"print(1)"}' },
-		{ id: "run_1", name: "run_command", arguments: '{"command":"python3 src/main.py"}' }];
+	const calls = [{ id: "write_1", name: "save_document", arguments: '{"name":"Report","format":"pdf","content":"Notes"}' }];
 	let reply = { ...good(), tool_calls: calls }; let posts = 0;
 	const review = new NativeProposalReview({ models: async () => [model], turn: async () => { posts++; return reply; } });
 	await review.refresh(); await review.generate(context, "build", "Propose a change and test.");

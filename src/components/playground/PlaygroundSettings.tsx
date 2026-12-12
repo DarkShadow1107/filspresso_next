@@ -88,7 +88,7 @@ export default function PlaygroundSettings({ preferences, thinkingAllowed, strea
 						<div className="pgw-type-preview" data-size={draft.textSize}><span>Preview</span><p>A little space to think. A direct conversation with your model.</p></div>
 					</>}
 					{section === "tools" && <>
-						<p>Read-only workspace and document tools run without an extra prompt by default. Edits and deletions ask first. Set any tool to Allow, Ask or Deny below; Allow can perform future actions without another prompt.</p>
+						<p>Read-only workspace and document tools run without an extra prompt by default. Creating a new document asks first. Set any tool to Allow, Ask or Deny below; Allow can perform future actions without another prompt.</p>
 						<p>Web research searches and reads up to three public pages. It is separate from search-only and page fetches. Server date reads only the server clock.</p>
 						<p>Web Playground cannot run commands. These preferences never override server authorization or sandbox limits and apply to new runs only.</p>
 						{WEB_AGENT_TOOLS.map(name => <label className="pgw-setting" key={name}><span>{name.replaceAll("_", " ")}</span><select aria-label={`${name} permission`} disabled={streaming} value={normalizeToolPermissions(draft.toolPermissions)[name]} onChange={event => setDraft({ ...draft, toolPermissions: { ...normalizeToolPermissions(draft.toolPermissions), [name]: event.target.value as ToolPermission } })}><option value="allow">Allow</option><option value="ask">Ask each time</option><option value="deny">Deny</option></select></label>)}

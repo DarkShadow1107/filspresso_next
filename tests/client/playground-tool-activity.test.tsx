@@ -4,6 +4,16 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import LlamaToolActivity from "../../src/components/playground/LlamaToolActivity";
 
+test("legacy Markdown recovery is offered only for completed, successful workspace writes", () => {
+	for (const [status, result, offered] of [["finished", "Exit 0 · 3 ms\nWorkspace file saved.", true],
+		["finished", "Refused · 0 ms", false], ["proposed", "", false], ["finished", "Exit 1 · 4 ms", false]] as const) {
+		const html = renderToStaticMarkup(<LlamaToolActivity tool={{ id: "legacy", name: "write_file",
+			arguments: JSON.stringify({ path: "docs/notes.md", text: "# Old notes" }), status, result }}
+			recoverMarkdown={() => { throw new Error("No automatic save"); }} />);
+		assert.equal(html.includes("Save as PDF"), offered);
+	}
+});
+
 test("tool activity uses a llama.cpp-style collapsible summary and readable result", () => {
 	const html = renderToStaticMarkup(<LlamaToolActivity tool={{
 		id: "call-1", name: "read_file", arguments: "{\"path\":\"src/app.ts\"}",

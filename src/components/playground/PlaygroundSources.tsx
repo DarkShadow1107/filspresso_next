@@ -148,7 +148,7 @@ export function GithubStageDialog({ source, busy, onClose, onConfirm }: {
 			finally { setWorking(false); }
 		}}>
 			<h2 id="pgw-stage-title"><WorkspaceIcon name="github" width={22} /> Copy repository to workspace</h2>
-			<p>Copy <strong>{source.name}</strong> into an empty, temporary workspace. The agent can then read the whole repository in chunks. Plan stays read-only; Build edits still need approval. Nothing is run or pushed back.</p>
+			<p>Copy <strong>{source.name}</strong> into an empty, temporary workspace. Plan and Build can read the repository in chunks. Build can create separate downloadable documents. Neither mode edits, runs or pushes your code.</p>
 			<p>Public ZIP up to 20 MB · 1,000 text files · 256 KiB each · 30 MiB total. Build folders, dependencies, binaries and credentials are excluded. You confirm once per conversation.</p>
 			<label className="pgw-stage-confirm"><input type="checkbox" checked={confirmed} disabled={working || busy} onChange={(event) => setConfirmed(event.target.checked)} /><span className="pgw-stage-check" aria-hidden="true"><WorkspaceIcon name="check" width={13} /></span><span>Copy this repository into my isolated workspace.</span></label>
 			{error && <p role="alert" className="pgw-notice">{error}</p>}

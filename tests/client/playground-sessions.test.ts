@@ -27,6 +27,14 @@ test("transcript and tool activity round-trip without changing whitespace", asyn
 	assert.equal(await saveServerSession({ uuid, title: "Papers", ...current, transcript }), uuid);
 });
 
+test("resuming a reply keeps validated download formats and rejects unsafe link components", () => {
+	const documents = (["pdf", "docx", "xlsx", "pptx"] as const).map(format => ({ id: uuid, name: "Report", bytes: 42, format }));
+	const messages = transcriptFromRow([{ id: "a", role: "assistant", content: "Ready", inputTokens: 123,
+		documents: [...documents, { ...documents[0], id: "../other" }, { ...documents[1], format: "md" }, { ...documents[2], format: "xlsx/extra" }] }]);
+	assert.deepEqual(messages?.[0].documents, documents);
+	assert.equal(messages?.[0].inputTokens, 123);
+});
+
 test("resume fetches details after a metadata-only list and restores generation preferences", async t => {
 	const paths: string[] = [];
 	t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {

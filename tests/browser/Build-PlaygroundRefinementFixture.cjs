@@ -21,8 +21,8 @@ createRoot(document.getElementById('root')).render(<React.StrictMode><Workspace 
 fs.writeFileSync(path.join(output, "fixture.css"), ["src/styles/globals.css", "src/styles/playground-workspace.css"].map(file => fs.readFileSync(path.join(root, file), "utf8")).join("\n"));
 fs.copyFileSync(path.join(root, "public/fonts/poppins-v24-devanagari_latin_latin-ext-regular.ttf"), path.join(output, "poppins.ttf"));
 fs.writeFileSync(path.join(output, "index.html"), `<!doctype html><html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Playground refinement fixture</title>
-<link rel="stylesheet" href="fixture.css"><style>@font-face{font-family:Poppins;src:url('/poppins.ttf')}*{box-sizing:border-box;font-family:Poppins,sans-serif}body{margin:0;background:#100f10;color:#f2e5dc} .header_body{top:0;height:88px;display:flex;align-items:center;padding:0 24px;background:#141213} </style>
-<body><div class="header_body">FILSPRESSO · fixture navigation</div><main id="root"></main><footer style="padding:20px">Fixture footer</footer><script src="fixture.js"></script></body></html>`);
+<link rel="stylesheet" href="fixture.css"><style>@font-face{font-family:Poppins;src:url('/poppins.ttf')}*{box-sizing:border-box;font-family:Poppins,sans-serif}body{margin:0;background:#000;color:#f2e5dc} </style>
+<body><main id="root"></main><footer style="padding:20px">Fixture footer</footer><script src="fixture.js"></script></body></html>`);
 console.log(`Built isolated refinement fixture in ${output}`);
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

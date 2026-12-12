@@ -15,6 +15,9 @@ const CALL = /^[A-Za-z0-9_-]{1,64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 export const ACTION_TTL_SECONDS = 300;
 export const actionDigest = (call: AgentCall) => crypto.createHash("sha256").update(call.arguments, "utf8").digest("hex");
+export function webActionAllowed(proposal: ExecutableCall): boolean {
+	return proposal.effect === "read_only" || (proposal.call.name === "save_document" && typeof proposal.args.format === "string");
+}
 
 /** Execution policy is fixed by the SERVER, never by a caller's tool effect/schema. */
 export function executableCall(raw: unknown, mode: "plan" | "build"): ExecutableCall {
@@ -25,12 +28,12 @@ export function executableCall(raw: unknown, mode: "plan" | "build"): Executable
 	const allowedFields = raw.name === "list_files" ? ["offset"] : raw.name === "read_file" ? ["path", "offset"] :
 		raw.name === "list_documents" || raw.name === "server_date" ? [] : raw.name === "write_file" ? ["path", "text"] :
 			raw.name === "web_search" || raw.name === "research_web" ? ["query"] : raw.name === "fetch_page" ? ["url"] :
-				raw.name === "read_document" ? ["id"] : raw.name === "delete_document" ? ["id", "name"] : raw.name === "save_document" ? ["name", "content"] : ["command"];
+				raw.name === "read_document" ? ["id"] : raw.name === "delete_document" ? ["id", "name"] : raw.name === "save_document" ? ["name", "content", "format"] : ["command"];
 	const requiredFields = raw.name === "list_files" || raw.name === "list_documents" || raw.name === "server_date" ? [] :
-		raw.name === "read_file" ? ["path"] : allowedFields;
+		raw.name === "read_file" ? ["path"] : raw.name === "save_document" ? ["name", "content"] : allowedFields;
 	if (Object.keys(parsed).some(key => !allowedFields.includes(key)) || requiredFields.some(key => !Object.hasOwn(parsed, key))) throw new Error("Invalid executable arguments.");
 	const args = parsed as Record<string, string | number>;
-	for (const key of allowedFields.filter(key => key !== "offset")) {
+	for (const key of requiredFields) {
 		if (typeof args[key] !== "string") throw new Error("Invalid executable arguments.");
 	}
 	if (["list_files", "read_file"].includes(raw.name) && args.offset !== undefined &&
@@ -46,7 +49,8 @@ export function executableCall(raw: unknown, mode: "plan" | "build"): Executable
 	if (raw.name === "fetch_page" && (textArg("url").length > 2048 || !/^https?:\/\//i.test(textArg("url")))) throw new Error("Invalid public page URL.");
 	if ((raw.name === "read_document" || raw.name === "delete_document") && !UUID.test(textArg("id"))) throw new Error("Invalid account document ID.");
 	if (raw.name === "delete_document" && (!textArg("name").trim() || Array.from(textArg("name")).length > 120)) throw new Error("Document deletion requires the exact saved name.");
-	if (raw.name === "save_document" && (!textArg("name").trim() || Array.from(textArg("name")).length > 120 || !textArg("content").trim() || Array.from(textArg("content")).length > 12_000)) throw new Error("Invalid Markdown document.");
+	if (raw.name === "save_document" && (!textArg("name").trim() || Array.from(textArg("name")).length > 120 || !textArg("content").trim() || Array.from(textArg("content")).length > 12_000 ||
+		(args.format !== undefined && !/^(pdf|docx|xlsx|pptx)$/i.test(textArg("format"))))) throw new Error("Invalid document.");
 	if (raw.name === "write_file" && Array.from(textArg("text")).length > 12_000) throw new Error("File proposal too large.");
 	if (raw.name === "run_command" && (!textArg("command").trim() || Array.from(textArg("command")).length > 4000)) throw new Error("Invalid command.");
 	return { call: { id: raw.id, name: raw.name, arguments: raw.arguments as string }, args,
@@ -68,8 +72,10 @@ export class PlaygroundAgentTicketsService {
 		if (!this.configured() || !this.modelEnabled(request.model) || !RUN.test(run) || !Number.isSafeInteger(account) || account <= 0) return [];
 		const expires = Math.floor(Date.now() / 1000) + ACTION_TTL_SECONDS;
 		return reply.tool_calls.flatMap(call => {
-			if (scope === "playground" && call.name === "run_command") return [];
-			try { executableCall(call, request.mode); } catch { return []; }
+			try {
+				const proposal = executableCall(call, request.mode);
+				if (scope === "playground" && !webActionAllowed(proposal)) return [];
+			} catch { return []; }
 			const claims: ActionClaims = { version: 1, account, run, model: request.model, mode: request.mode, call: call.id, name: call.name,
 				digest: actionDigest(call), expires, session: request.session_uuid ?? null, scope };
 			const payload = Buffer.from(JSON.stringify(claims), "utf8").toString("base64url");
@@ -87,7 +93,7 @@ export class PlaygroundAgentTicketsService {
 			!Number.isSafeInteger(claims.expires) || claims.expires <= now || claims.expires > now + ACTION_TTL_SECONDS ||
 			(claims.session !== null && !UUID.test(claims.session)) || !["desktop", "playground"].includes(claims.scope)) throw new Error("Expired or mismatched model ticket.");
 		const proposal = executableCall(rawCall, claims.mode);
-		if (claims.scope === "playground" && proposal.call.name === "run_command") throw new Error("Web agent command execution is disabled.");
+		if (claims.scope === "playground" && !webActionAllowed(proposal)) throw new Error("Unsupported web agent action.");
 		if (proposal.call.id !== claims.call || proposal.call.name !== claims.name || actionDigest(proposal.call) !== claims.digest) throw new Error("The action differs from the settled model proposal.");
 		return { claims, proposal };
 	}

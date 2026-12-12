@@ -8,8 +8,7 @@ import { validateAgentRequest } from "../../nestjs-backend/src/desktop/playgroun
 const context = { model: "lfm3_1_7b_q4_k_m", inputContextTokens: 16_384 };
 let sequence = 0;
 const call = (id = "call_1", name = "read_file", args = '{"path":"src/main.py"}'): NativeCall => ({ id, name, arguments: args });
-const write = (id = "call_1") => call(id, "write_file", '{"path":"src/main.py","text":"print(1)"}');
-const command = (id = "call_1") => write(id);
+const write = (id = "call_1") => call(id, "save_document", '{"name":"Report","format":"pdf","content":"Hello"}');
 const reply = (calls: NativeCall[] = [], text = "Done.", output = 4): NativeAgentReply => ({ version: 1,
 	runId: "dsk-" + (++sequence).toString(16).padStart(24, "0"), settlement: "succeeded", text,
 	finish_reason: calls.length ? "tool_calls" : "stop", tool_calls: calls, usage: { prompt_tokens: 20, completion_tokens: output } });
@@ -78,9 +77,9 @@ test("Plan offers only reads; original instructions and complete tool-result rol
 });
 
 test("Build performs reads and writes only through the supplied sandbox and fresh exact consent", async () => {
-	const services = new Services(); services.replies.push(reply([call(), write("call_2"), command("call_3")]), reply());
+	const services = new Services(); services.replies.push(reply([call(), write("call_2"), write("call_3")]), reply());
 	const events = await collect(new NativeAgentLoop(services));
-	assert.deepEqual(services.invocations.map(item => item.name), ["read_file", "write_file", "write_file"]);
+	assert.deepEqual(services.invocations.map(item => item.name), ["read_file", "save_document", "save_document"]);
 	assert.equal(services.approvals.length, 2); assert.notEqual(services.approvals[0].id, services.approvals[1].id);
 	assert.deepEqual(services.approvals[0].workspace, services.workspace); assert.deepEqual(services.approvals[0].call, write("call_2"));
 	assert.equal(services.requests[1].history[0].tool_results.length, 3); assert.equal(services.aborts.length, 0);
@@ -129,9 +128,9 @@ test("public page fetches require fresh approval and document/workspace mutation
 	assert.equal(events.at(-1)?.kind, "finished"); assert.equal(services.approvals.length, 1); assert.deepEqual(services.approvals[0].call, page);
 	assert.equal(services.requests[0].tools.some(tool => ["write_file", "save_document", "delete_document", "run_command"].includes(tool.name)), false);
 	for (const name of ["save_document", "delete_document", "write_file", "run_command"]) {
-		const denied = new Services(); const proposal = name === "save_document" ? call("bad", name, '{"name":"Notes","content":"x"}') :
+		const denied = new Services(); const proposal = name === "save_document" ? call("bad", name, '{"name":"Notes","content":"x","format":"docx"}') :
 			name === "delete_document" ? call("bad", name, '{"id":"00000000-0000-4000-8000-000000000011","name":"Notes"}') :
-			name === "write_file" ? write("bad") : command("bad");
+			name === "write_file" ? call("bad", name, '{"path":"main.py","text":"x"}') : call("bad", name, '{"command":"python3 main.py"}');
 		denied.replies.push(reply([proposal]));
 		stopped(await collect(new NativeAgentLoop(denied), undefined, "plan")); assert.equal(denied.invocations.length, 0);
 	}
@@ -146,6 +145,9 @@ test("paired compaction remains inspectable, retains original local groups and c
 	services.replies.push(reply([call("read_1")]), reply([call("read_2")]), summarized, reply());
 	const events = await collect(new NativeAgentLoop(services, { maxGeneratedTokens: 100 }), undefined, "plan");
 	assert.equal(events.at(-1)?.kind, "finished"); assert.equal(events.filter(event => event.kind === "context.compacted").length, 1);
+	const measurement = events.filter(event => event.kind === "model.receipt")[2];
+	assert.equal(measurement.inputTokens, 1000, "the ring measures the active prompt, not the billable summary work");
+	assert.equal(measurement.usage.prompt_tokens, 600);
 	assert.equal(services.requests[3].max_tokens, 60); assert.equal(services.requests[3].history.length, 3);
 	assert.equal(services.requests[3].history[0].tool_calls[0].id, "read_1"); assert.equal(services.requests[3].compaction_mode, "balanced");
 	assert.equal(services.requests[0].system_prompt, services.requests[3].system_prompt);
@@ -168,13 +170,13 @@ test("whole batches fail before dispatch for unknown tools, duplicates, malforme
 });
 
 test("Plan cannot gain write/command authority by requesting unadvertised native calls", async () => {
-	const services = new Services(); services.replies.push(reply([call(), command("call_2")]));
+	const services = new Services(); services.replies.push(reply([call(), write("call_2")]));
 	stopped(await collect(new NativeAgentLoop(services), undefined, "plan")); assert.equal(services.invocations.length, 0); assert.equal(services.approvals.length, 0);
 });
 
 test("denied, absent and stale approvals produce paired refusal data without executing", async () => {
 	for (const decision of ["denied", "absent", "stale"] as const) {
-		const services = new Services(); services.replies.push(reply([command()]), reply());
+		const services = new Services(); services.replies.push(reply([write()]), reply());
 		services.onApprove = async approval => ({ approvalId: decision === "stale" ? crypto.randomUUID() : approval.id, approved: decision !== "denied" });
 		const adapter = decision === "absent" ? { ...services, approve: undefined } : services;
 		const events = await collect(new NativeAgentLoop(adapter)); assert.equal(events.at(-1)?.kind, "finished"); assert.equal(services.invocations.length, 0);
@@ -190,7 +192,7 @@ test("identical mutation arguments require different fresh approval IDs on every
 
 test("a real consent queue prevents invoke until a matching explicit decision arrives", async () => {
 	const services = new Services(); const consent = new AgentConsentQueue(); services.onApprove = consent.request;
-	services.replies.push(reply([command()]), reply()); const running = collect(new NativeAgentLoop(services));
+	services.replies.push(reply([write()]), reply()); const running = collect(new NativeAgentLoop(services));
 	const action = await new Promise<AgentApproval>(resolve => {
 		const unsubscribe = consent.subscribe(() => { const pending = consent.getSnapshot(); if (pending) { unsubscribe(); resolve(pending); } });
 	});
@@ -199,7 +201,7 @@ test("a real consent queue prevents invoke until a matching explicit decision ar
 });
 
 test("disposing the iterator at the approval event cannot dispatch approval or execution", async () => {
-	const services = new Services(); services.replies.push(reply([command()])); const iterator = new NativeAgentLoop(services).run(context, "build", "Propose.");
+	const services = new Services(); services.replies.push(reply([write()])); const iterator = new NativeAgentLoop(services).run(context, "build", "Propose.");
 	for await (const event of iterator) { if (event.kind === "approval.required") break; }
 	assert.equal(services.approvals.length, 0); assert.equal(services.invocations.length, 0); assert.equal(services.aborts.length, 0);
 });
@@ -207,7 +209,7 @@ test("disposing the iterator at the approval event cannot dispatch approval or e
 test("invalid, truncated, unmetered and unsettled model replies never execute", async () => {
 	for (const patch of [{ version: 2 }, { settlement: "failed" }, { runId: "client-supplied" }, { finish_reason: "length" },
 		{ usage: { prompt_tokens: 0, completion_tokens: 0 } }, { usage: { prompt_tokens: 20, completion_tokens: 3000 } }]) {
-		const services = new Services(); services.replies.push({ ...reply([command()]), ...patch } as NativeAgentReply);
+		const services = new Services(); services.replies.push({ ...reply([write()]), ...patch } as NativeAgentReply);
 		stopped(await collect(new NativeAgentLoop(services))); assert.equal(services.invocations.length, 0);
 	}
 });
@@ -244,7 +246,7 @@ test("serialized tool output is bounded and explicitly clipped without dropping 
 });
 
 test("nonzero tool exits remain visible results, not success claims or infrastructure failures", async () => {
-	const services = new Services(); services.replies.push(reply([command()]), reply()); services.onInvoke = async () => ({ ...result(), exitCode: 7, stderr: "Test failed." });
+	const services = new Services(); services.replies.push(reply([write()]), reply()); services.onInvoke = async () => ({ ...result(), exitCode: 7, stderr: "Test failed." });
 	const events = await collect(new NativeAgentLoop(services)); assert.equal(services.aborts.length, 0);
 	const finished = events.find(event => event.kind === "tool.finished"); assert.equal(finished?.invocation.result.exitCode, 7); assert.equal(finished?.invocation.refused, false);
 });
@@ -257,7 +259,7 @@ test("only explicit pre-dispatch policy refusals can become ordinary paired refu
 
 test("exceptions, reported timeouts and invalid tool envelopes quarantine and stop the entire batch", async () => {
 	for (const failure of ["exception", "timeout", "invalid"] as const) {
-		const services = new Services(); services.replies.push(reply([command(), call("call_2")]));
+		const services = new Services(); services.replies.push(reply([write(), call("call_2")]));
 		services.onInvoke = async () => { if (failure === "exception") throw new Error("SECRET diagnostic"); return { ...result(), timedOut: failure === "timeout", exitCode: failure === "invalid" ? NaN : 0 }; };
 		const loop = new NativeAgentLoop(services); const events = await collect(loop); stopped(events); assert.equal(services.invocations.length, 1); assert.equal(services.aborts.length, 1);
 		assert.doesNotMatch(JSON.stringify(events), /SECRET/); stopped(await collect(loop)); assert.equal(services.requests.length, 1);
@@ -265,13 +267,13 @@ test("exceptions, reported timeouts and invalid tool envelopes quarantine and st
 });
 
 test("tool deadlines bound uncooperative executors and late results cannot resume a quarantined run", async () => {
-	const services = new Services(); const pending = deferred<AgentToolResult>(); services.replies.push(reply([command()])); services.onInvoke = () => pending.promise;
+	const services = new Services(); const pending = deferred<AgentToolResult>(); services.replies.push(reply([write()])); services.onInvoke = () => pending.promise;
 	const loop = new NativeAgentLoop(services, { toolTimeoutMs: 15 }); stopped(await collect(loop)); assert.equal(services.aborts.length, 1);
 	pending.resolve(result()); stopped(await collect(loop)); assert.equal(services.invocations.length, 1);
 });
 
 test("approval deadlines never invoke or quarantine an undispatched workspace", async () => {
-	const services = new Services(); services.replies.push(reply([command()])); services.onApprove = () => new Promise(() => {});
+	const services = new Services(); services.replies.push(reply([write()])); services.onApprove = () => new Promise(() => {});
 	stopped(await collect(new NativeAgentLoop(services, { toolTimeoutMs: 15 }))); assert.equal(services.invocations.length, 0); assert.equal(services.aborts.length, 0);
 });
 
@@ -283,7 +285,7 @@ test("model and overall deadlines bound stalled inference without tool execution
 });
 
 test("caller cancellation after dispatch propagates only after independently bounded real-workload cleanup", async () => {
-	const services = new Services(); const cancellation = new AbortController(); services.replies.push(reply([command()]));
+	const services = new Services(); const cancellation = new AbortController(); services.replies.push(reply([write()]));
 	services.onInvoke = async () => { cancellation.abort(); return new Promise(() => {}); };
 	const loop = new NativeAgentLoop(services); await assert.rejects(collect(loop, cancellation.signal), { name: "AbortError" });
 	assert.equal(services.aborts.length, 1); stopped(await collect(loop)); assert.equal(services.invocations.length, 1);
@@ -291,14 +293,14 @@ test("caller cancellation after dispatch propagates only after independently bou
 
 test("cancellation at proposal/approval boundaries prevents dispatch and does not claim execution", async () => {
 	for (const boundary of ["model.receipt", "tool.proposed", "approval.required"]) {
-		const services = new Services(); const cancellation = new AbortController(); services.replies.push(reply([command()]));
+		const services = new Services(); const cancellation = new AbortController(); services.replies.push(reply([write()]));
 		const running = (async () => { for await (const event of new NativeAgentLoop(services).run(context, "build", "Inspect.", cancellation.signal)) if (event.kind === boundary) cancellation.abort(); })();
 		await assert.rejects(running, { name: "AbortError" }); assert.equal(services.invocations.length, 0); assert.equal(services.aborts.length, 0);
 	}
 });
 
 test("unconfirmed cleanup is visible and never permits another action or workspace reuse", async () => {
-	const services = new Services(); services.replies.push(reply([command()])); services.onInvoke = async () => { throw new Error(); }; services.onAbort = () => new Promise(() => {});
+	const services = new Services(); services.replies.push(reply([write()])); services.onInvoke = async () => { throw new Error(); }; services.onAbort = () => new Promise(() => {});
 	const loop = new NativeAgentLoop(services, { cleanupTimeoutMs: 15 }); const events = await collect(loop); stopped(events);
 	assert.match(JSON.stringify(events), /teardown could not be confirmed/); stopped(await collect(loop)); assert.equal(services.invocations.length, 1);
 });

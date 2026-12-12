@@ -9,6 +9,9 @@ import type { DatabaseService } from "../../src/database/database.service";
 import type { BillingService } from "../../src/billing/billing.service";
 import type { AddonsService } from "../../src/billing/addons.service";
 import { AGENT_ACTIONS_SCHEMA } from "../../src/desktop/playground-agent-actions.schema";
+import { PLAYGROUND_DOCUMENTS_SCHEMA } from "../../src/desktop/playground-documents.schema";
+import { PlaygroundDocumentsService } from "../../src/desktop/playground-documents.service";
+import { exportDocument } from "../../src/desktop/playground-document-export";
 import { PlaygroundAgentTicketsService } from "../../src/desktop/playground-agent-tickets.service";
 import { PlaygroundAgentActionsService } from "../../src/desktop/playground-agent-actions.service";
 import { PlaygroundRunEventsService } from "../../src/desktop/playground-run-events.service";
@@ -30,7 +33,8 @@ async function main() {
 	assert.ok((process.env.PLAYGROUND_SANDBOX_NAMESPACE || "").startsWith("filspresso-agent-check-"));
 	process.env.PLAYGROUND_SANDBOX_URL = broker.origin;
 	process.env.PLAYGROUND_AGENT_EXECUTION_ENABLED = "true";
-	process.env.PLAYGROUND_AGENT_MODEL_FILES = "LFM2.5-230M-Q4_K_M.gguf";
+	process.env.PLAYGROUND_AGENT_MODEL_FILES = "LFM3-1.7B-Q4_K_M.gguf";
+	const context = { model: "lfm3_1_7b_q4_k_m", inputContextTokens: 16_384 };
 	const liveModel = process.env.PLAYGROUND_AGENT_LIVE_MODEL === "true";
 	if (!liveModel) process.env.AI_SERVICE_KEY = "fixture-only-no-live-model";
 	if (liveModel && !process.env.AI_SERVICE_KEY?.trim()) throw new Error("Live model qualification requires the configured AI service key.");
@@ -41,14 +45,15 @@ async function main() {
 	const billing = { resolveTierFor: async () => "pro", getBalance: async () => ({ canGenerate: true }), getAllowance: async () => ({ remainingRon: 0 }), recordUsage: async (value: unknown) => { charges.push(value); } } as unknown as BillingService;
 	const addons = { resolveSpectreAccess: async () => ({ hasAccess: true, source: "addon" }) } as unknown as AddonsService;
 	const events = new PlaygroundRunEventsService(db); const sandboxes = new PlaygroundSandboxService(billing, addons, events);
-	const tickets = new PlaygroundAgentTicketsService(); const actions = new PlaygroundAgentActionsService(db, tickets, sandboxes, events);
+	const documents = new PlaygroundDocumentsService(db);
+	const tickets = new PlaygroundAgentTicketsService(); const actions = new PlaygroundAgentActionsService(db, tickets, sandboxes, events, undefined, documents);
 	const gateway = new DesktopGatewayService(billing, addons, events, tickets);
 	const read = (id: string): NativeCall => ({ id, name: "read_file", arguments: '{"path":"main.py"}' });
-	const write: NativeCall = { id: "write_1", name: "write_file", arguments: JSON.stringify({ path: "main.py", text: "print('signed-agent-smoke')\n" }) };
+	const write: NativeCall = { id: "write_1", name: "save_document", arguments: JSON.stringify({ name: "Report", format: "pdf", content: "signed-agent-smoke" }) };
 	const command: NativeCall = { id: "run_1", name: "run_command", arguments: '{"command":"python3 main.py"}' };
 	const questionFixture = JSON.parse(readFileSync(join(__dirname, "../../../tests/fixtures/playground-question.json"), "utf8"));
 	const question: NativeCall = { id: "question_1", name: "question", arguments: JSON.stringify(questionFixture.form) };
-	const replies = [[question], [read("read_missing")], [write], [read("read_written")], [], [], [{ ...write, id: "write_race" }]];
+	const replies = [[question], [read("read_missing")], [write], [read("still_missing")], [], [], [{ ...write, id: "write_race" }]];
 	const fetch = globalThis.fetch;
 	globalThis.fetch = async (input, init) => {
 		const target = String(input);
@@ -56,11 +61,9 @@ async function main() {
 		if (target.startsWith("http://fixture-ai/") || (liveModel && target.endsWith("/api/playground/agent/turn"))) {
 			let request = JSON.parse(String(init?.body)) as NativeAgentRequest;
 			if (liveModel) {
-				// Keep this operator qualification narrow: the same production turn validator,
-				// authentication, ticket issuance and broker dispatch run, but the model has
-				// only the exact harmless tool under test to choose from.
-				const required = request.message.toLowerCase().includes("read_file") ? "read_file" : "write_file";
-				request = { ...request, tools: request.tools.filter(tool => tool.name === required) };
+				// Include the original tool on the follow-up to validate its native save receipt.
+				const allowed = request.conversation?.length ? ["save_document", "read_document"] : ["save_document"];
+				request = { ...request, tools: request.tools.filter(tool => allowed.includes(tool.name)) };
 			}
 			requests.push(request);
 			if (liveModel) {
@@ -98,6 +101,7 @@ async function main() {
 		await pool.query("CREATE TABLE accounts (id BIGINT PRIMARY KEY); INSERT INTO accounts(id) VALUES (42),(43)");
 		await pool.query(readFileSync(join(__dirname, "../../data/migrations/2026-10-playground-run-events.sql"), "utf8"));
 		await pool.query(AGENT_ACTIONS_SCHEMA);
+		await pool.query(PLAYGROUND_DOCUMENTS_SCHEMA);
 		assert.equal((await actions.capabilities(42)).enabled, true);
 		const created = await sandboxes.request(42, "POST", "/sandboxes"); assert.equal(typeof created.id, "string"); workspaceId = created.id as string;
 		const io: HostedAgentIo = {
@@ -111,19 +115,27 @@ async function main() {
 				return reply.payload;
 			},
 			json: async (path, method, body, signal) => {
-				if (path === "/api/playground/agent/actions") return actions.prepare(42, body, signal);
+				if (path === "/api/playground/agent/actions") {
+					try { return await actions.prepare(42, body, signal); }
+					catch (error) {
+						console.error("Action preparation failed:", error instanceof Error ? error.message : "unknown failure");
+						throw error;
+					}
+				}
 				const match = /^\/api\/playground\/agent\/actions\/([^/]+)\/execute$/.exec(path);
 				if (match) return actions.execute(42, match[1], body, signal);
 				if (method === "DELETE" && path === `/api/playground/sandbox/${workspaceId}`) return sandboxes.request(42, "DELETE", `/sandboxes/${workspaceId}`, undefined, signal);
 				throw new Error("Unexpected smoke transport request");
 			},
 		};
-	const consent = new AgentConsentQueue(); let approvals = 0;
-	consent.subscribe(() => { const pending = consent.getSnapshot(); if (!pending) return;
-		if (liveModel) {
-			assert.equal(pending.call.name, "write_file", "Live web qualification only permits the expected file write.");
-			assert.deepEqual(JSON.parse(pending.call.arguments), { path: "live-agent-check.txt", text: "agent-live-ok" });
-		} else assert.equal(pending.call.arguments, write.arguments, "Only the trusted literal fixture write is allowed");
+		const consent = new AgentConsentQueue(); let approvals = 0;
+		consent.subscribe(() => { const pending = consent.getSnapshot(); if (!pending) return;
+			if (liveModel) {
+				console.error("Live document proposal:", pending.call.arguments);
+				assert.equal(approvals, 0);
+				assert.equal(pending.call.name, "save_document");
+				assert.deepEqual(JSON.parse(pending.call.arguments), { name: "Report", format: "pdf", content: "agent-live-ok" });
+			} else assert.equal(pending.call.arguments, write.arguments, "Only the trusted literal fixture write is allowed");
 			approvals++; consent.decide(pending.id, true);
 		});
 		const questions = new AgentQuestionQueue(); let questionCount = 0;
@@ -134,46 +146,56 @@ async function main() {
 		const services = new HostedAgentServices({ id: workspaceId, location: "hosted-docker" }, gateway.agentModels(), consent, io, undefined, questions);
 		const output: AgentLoopEvent[] = [];
 		const prompt = liveModel
-			? "Call the only available tool write_file exactly once with path live-agent-check.txt and text agent-live-ok. Do not answer in prose, use any other path, or run commands."
+			? "Call save_document exactly once with name Report, format pdf and content agent-live-ok. After success, confirm briefly."
 			: "Fixture read, write and read.";
-		for await (const event of new NativeAgentLoop(services).run({ model: "lfm2_5_230m_q4_k_m", inputContextTokens: 16_384 }, "build", prompt)) output.push(event);
+		for await (const event of new NativeAgentLoop(services).run(context, "build", prompt)) output.push(event);
 		if (liveModel) {
 			assert.equal(output.at(-1)?.kind, "finished", JSON.stringify(output.filter(event => event.kind === "stopped")));
 			assert.ok(requests.every(request => request.tools.every(tool => tool.name !== "run_command")), "Web model requests must never expose command execution.");
 			const writeEvents = output.filter((event): event is Extract<AgentLoopEvent, { kind: "tool.finished" }> => event.kind === "tool.finished");
-			assert.ok(writeEvents.some(event => event.invocation.call.name === "write_file" && event.invocation.result.exitCode === 0), "Expected approved write_file dispatch through Docker.");
+			assert.ok(writeEvents.some(event => event.invocation.call.name === "save_document" && event.invocation.result.exitCode === 0), "Expected approved document save.");
+			const docId = JSON.parse(writeEvents[0].invocation.result.stdout).id;
 			const firstFinished = output.at(-1);
 			if (firstFinished?.kind !== "finished") throw new Error("Live file creation did not finish.");
 			const readEvents: AgentLoopEvent[] = [];
-			// Use a fresh model turn in the same sandbox. Keeping this qualification separate
-			// avoids relying on small-model call-ID reuse behavior; conversation continuity is
-			// covered independently by deterministic integration tests.
-			for await (const event of new NativeAgentLoop(services).run({ model: "lfm2_5_230m_q4_k_m", inputContextTokens: 16_384 }, "build", "A previous approved action saved the file. Call the only available tool read_file with path live-agent-check.txt, then report its exact contents. Do not modify it or run commands.")) readEvents.push(event);
+			for await (const event of new NativeAgentLoop(services).run(context, "build",
+				"Call read_document with the id from the previous save_document result, then report its exact contents.",
+				new AbortController().signal, [firstFinished.conversationTurn])) readEvents.push(event);
 			assert.equal(readEvents.at(-1)?.kind, "finished", JSON.stringify(readEvents.filter(event => event.kind === "stopped")));
 			assert.ok(requests.length >= 3, "Live model should complete write, read and final-answer turns.");
 			assert.ok(requests.every(request => request.tools.every(tool => tool.name !== "run_command")), "Web model requests must never expose command execution.");
 			const readCalls = readEvents.filter((event): event is Extract<AgentLoopEvent, { kind: "tool.finished" }> => event.kind === "tool.finished");
-			assert.ok(readCalls.some(event => event.invocation.call.name === "read_file" && event.invocation.result.stdout.includes("agent-live-ok")), "Expected read_file to observe the written content.");
+			assert.ok(readCalls.some(event => event.invocation.call.name === "read_document" && JSON.parse(event.invocation.call.arguments).id === docId &&
+				event.invocation.result.stdout.includes("agent-live-ok")), "Expected the follow-up to reuse the saved document ID.");
 			assert.equal(approvals, 1, "Only the write should require explicit approval.");
 			const finalText = readEvents.filter((event): event is Extract<AgentLoopEvent, { kind: "message" }> => event.kind === "message").map(event => event.text).join("\n");
 			assert.match(finalText, /agent-live-ok/i);
-			console.log("PASS: live llama.cpp model, real AI service authentication, disposable Docker sandbox, fresh write approval, brokered file write/read and final model response. Billing is mocked; no customer account was charged.");
+			console.log("PASS: live llama.cpp model, real AI service authentication, disposable Docker sandbox, approved document creation, read and final model response. Billing is mocked.");
 			return;
 		}
-		assert.equal(output.at(-1)?.kind, "finished"); assert.equal(charges.length, 5); assert.equal(approvals, 1); assert.equal(questionCount, 1);
+		assert.equal(output.at(-1)?.kind, "finished", JSON.stringify(output.at(-1))); assert.equal(charges.length, 5); assert.equal(approvals, 1); assert.equal(questionCount, 1);
 		const calls = output.filter((event): event is Extract<AgentLoopEvent, { kind: "tool.finished" }> => event.kind === "tool.finished");
 		assert.equal(calls.length, 3); assert.equal(calls[0].invocation.result.exitCode, 1);
-		assert.equal(calls[2].invocation.result.stdout, "print('signed-agent-smoke')\n");
+		assert.equal(calls[2].invocation.result.exitCode, 1, "The workspace file must still be absent");
+		const receipt = JSON.parse(calls[1].invocation.result.stdout);
+		assert.equal(receipt.format, "pdf");
+		const doc = await documents.get(42, receipt.id);
+		await assert.rejects(documents.get(43, receipt.id));
+		assert.equal(doc.content, "signed-agent-smoke");
+		for (const format of ["pdf", "docx", "xlsx", "pptx"] as const) {
+			const bytes = await exportDocument(String(doc.name), String(doc.content), format);
+			assert.equal(bytes.subarray(0, format === "pdf" ? 4 : 2).toString(), format === "pdf" ? "%PDF" : "PK");
+		}
 		assert.equal(requests[4].history.length, 4); assert.equal(requests[4].system_prompt, AGENT_SYSTEM_PROMPT);
 		assert.equal(requests[4].tools.some(tool => tool.name === command.name), false);
 		for (const group of requests[4].history) assert.equal(group.tool_calls[0].id, group.tool_results[0].tool_call_id);
 		assert.equal(JSON.parse(requests[4].history[0].tool_results[0].content).grantsExecutionPermission, false);
 		const finished = output.at(-1); assert.equal(finished?.kind, "finished");
 		if (finished?.kind !== "finished") throw new Error("Missing completed conversation");
-		for await (const event of new NativeAgentLoop(services).run({ model: "lfm2_5_230m_q4_k_m", inputContextTokens: 16_384 }, "build", "Fixture conversation follow-up.", new AbortController().signal, [finished.conversationTurn])) output.push(event);
+		for await (const event of new NativeAgentLoop(services).run(context, "build", "Fixture conversation follow-up.", new AbortController().signal, [finished.conversationTurn])) output.push(event);
 		assert.equal(charges.length, 6); assert.equal(requests[5].conversation?.length, 1); assert.equal(approvals, 1);
 		// Exercise the database CAS with genuinely concurrent dispatch attempts, not a mocked pool.
-		const request = buildProposalReview({ model: "lfm2_5_230m_q4_k_m", inputContextTokens: 16_384 }, "build", "Fixture concurrent approval test.");
+		const request = buildProposalReview(context, "build", "Fixture concurrent approval test.");
 		const racedReply = await io.turn(request, new AbortController().signal); const racedCall = racedReply.tool_calls[0];
 		const challenge = await actions.prepare(42, { ticket: racedReply.action_tickets![0].token, sandboxId: workspaceId, call: racedCall });
 		await assert.rejects(actions.execute(43, challenge.actionId, { approved: true, sandboxId: workspaceId, call: racedCall }));

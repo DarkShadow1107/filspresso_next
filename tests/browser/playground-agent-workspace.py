@@ -61,8 +61,8 @@ def respond(route):
         data = {"path": body["path"], "bytes": len(body["text"].encode("utf-8"))}
     elif path == "agent/turn":
         calls = [{"id": "question_1", "name": "question", "arguments": json.dumps(question_fixture["form"])}] if turn == 0 else [
-            {"id": "write_1", "name": "write_file", "arguments": json.dumps({"path": "main.py", "text": '<script>window.__agent_injected=1</script>'})},
-            {"id": "write_2", "name": "write_file", "arguments": json.dumps({"path": "result.txt", "text": "fixture result"})},
+            {"id": "write_1", "name": "save_document", "arguments": json.dumps({"name": "Project", "format": "pdf", "content": '<script>window.__agent_injected=1</script>'})},
+            {"id": "write_2", "name": "save_document", "arguments": json.dumps({"name": "Result", "format": "xlsx", "content": "fixture result"})},
         ] if turn == 1 else []
         if turn == 1:
             clarification = json.loads(body["history"][0]["tool_results"][0]["content"])
@@ -123,7 +123,7 @@ try:
         assert not any(path.endswith("/execute") for _, path, _ in requests)
         assert page.evaluate("window.__agent_injected || null") is None
         approval.get_by_role("button", name="Allow once").click()
-        expect(approval.get_by_text('"path": "result.txt"', exact=False)).to_be_visible()
+        expect(approval.get_by_role("heading", name="Create XLSX · Result?")).to_be_visible()
         # The new action has its own challenge and must not be authorized by the first click.
         assert len([1 for _, path, _ in requests if path.endswith("/execute")]) == 1
         approval.get_by_role("button", name="Allow once").click()

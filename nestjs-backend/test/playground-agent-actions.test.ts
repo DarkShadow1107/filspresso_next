@@ -23,7 +23,8 @@ import { DesktopWebService } from "../src/desktop/desktop-web.service";
 const fixture = JSON.parse(readFileSync(join(__dirname, "../../tests/fixtures/playground-agent.json"), "utf8"));
 const sandboxId = "00000000-0000-4000-8000-000000000042";
 const runId = "dsk-0123456789abcdef01234567";
-const write: AgentCall = { id: "call_1", name: "write_file", arguments: '{"path":"main.py","text":"sensitive source text"}' };
+const write: AgentCall = { id: "call_1", name: "save_document", arguments: '{"name":"Report","content":"sensitive source text","format":"pdf"}' };
+const workspaceWrite: AgentCall = { id: "call_1", name: "write_file", arguments: '{"path":"main.py","text":"example"}' };
 const command: AgentCall = { id: "call_1", name: "run_command", arguments: '{"command":"python3 main.py"}' };
 const build = (call = write) => ({ request: { ...fixture.request, mode: "build" } as AgentRequest, reply: { ...fixture.reply, tool_calls: [call] } as AgentReply });
 async function enabled(work: () => Promise<void>) {
@@ -71,7 +72,11 @@ function setup(web?: DesktopWebService, documents?: Record<string, any>) {
 	const observed = new EventEmitter();
 	const events = { record: async (_account: number, _run: string, kind: string, options: unknown) => { recorded.push({ kind, options }); observed.emit(kind); } } as unknown as PlaygroundRunEventsService;
 	const waitForEvent = async (kind: string) => { if (!recorded.some(event => event.kind === kind)) await once(observed, kind, { signal: AbortSignal.timeout(3000) }); };
-	const service = new PlaygroundAgentActionsService({ getPool: () => pool } as unknown as DatabaseService, tickets, broker as unknown as PlaygroundSandboxService, events, web, documents as any);
+	const store = documents ?? { create: async () => {
+		calls.push("SAVE");
+		return { id: "00000000-0000-4000-8000-000000000011", name: "Report", content_bytes: 21 };
+	} };
+	const service = new PlaygroundAgentActionsService({ getPool: () => pool } as unknown as DatabaseService, tickets, broker as unknown as PlaygroundSandboxService, events, web, store as any);
 	const prepare = async (call = write) => {
 		const { request, reply } = build(call); const ticket = tickets.issue(42, request, reply, runId, call.name === "run_command" ? "desktop" : "playground")[0].token;
 		return service.prepare(42, { ticket, sandboxId, call });
@@ -91,14 +96,19 @@ test("execution policy is fixed independently of native client schemas/effects",
 	for (const call of [{ ...write, arguments: '{"path":"../escape","text":"x"}' }, { ...write, arguments: '{"path":"a","path":"b","text":"x"}' }, { ...write, arguments: '{"path":"a","text":"x","extra":true}' }, { ...write, name: "custom_tool" }, { ...write, effect: "read_only" }]) assert.throws(() => executableCall(call, "build"));
 	assert.equal(executableCall({ id: "list1", name: "list_files", arguments: "{}" }, "plan").effect, "read_only");
 	assert.throws(() => executableCall({ id: "page1", name: "fetch_page", arguments: '{"url":"ftp://example.com/"}' }, "plan"), /Invalid public page URL/);
-	assert.throws(() => executableCall({ id: "doc1", name: "save_document", arguments: '{"name":"x","content":"y"}' }, "plan"));
+	assert.throws(() => executableCall({ id: "doc1", name: "save_document", arguments: '{"name":"x","content":"y","format":"pdf"}' }, "plan"));
+	for (const format of ["md", "exe", "../pdf", 1]) assert.throws(() => executableCall({ ...write, arguments: JSON.stringify({ name: "X", content: "x", format }) }, "build"));
 });
 
-test("web scope never receives a command action ticket", async () => enabled(async () => {
-	const { request, reply } = build(command);
-	const tickets = new PlaygroundAgentTicketsService();
-	assert.deepEqual(tickets.issue(42, request, reply, runId, "playground"), []);
-	assert.equal(tickets.issue(42, request, reply, runId, "desktop").length, 1);
+test("web actions cannot run commands, edit files, delete documents or save unformatted text, including via desktop tickets", async () => enabled(async () => {
+	const { tickets, service } = setup();
+	for (const call of [command, workspaceWrite, { ...write, arguments: '{"name":"X","content":"x"}' },
+		{ ...write, name: "delete_document", arguments: '{"id":"00000000-0000-4000-8000-000000000011","name":"Notes"}' }]) {
+		const { request, reply } = build(call);
+		assert.deepEqual(tickets.issue(42, request, reply, runId, "playground"), []);
+		const ticket = tickets.issue(42, request, reply, runId, "desktop")[0].token;
+		await assert.rejects(service.prepare(42, { ticket, sandboxId, call }), BadRequestException);
+	}
 }));
 
 test("signed proposal tickets bind account, model receipt, mode, tool ID and exact argument bytes", async () => enabled(async () => {
@@ -119,14 +129,14 @@ test("expired tickets and removal of model qualification fail closed", async t =
 test("preparing converges on one metadata-only action and never executes or stores arguments", async () => enabled(async () => {
 	const state = setup(); const first = await state.prepare(); const second = await state.prepare();
 	assert.equal(first.actionId, second.actionId); assert.equal(state.rows.length, 1); assert.equal(first.requiresApproval, true);
-	assert.equal(state.calls.some(value => value.startsWith("PUT") || value === "COMMAND"), false);
+	assert.equal(state.calls.some(value => value === "SAVE" || value === "COMMAND"), false);
 	assert.doesNotMatch(JSON.stringify(state.rows) + JSON.stringify(state.sql), /sensitive source text/);
 }));
 
 test("a denied action is consumed without broker dispatch or fabricated execution evidence", async () => enabled(async () => {
 	const state = setup(); const action = await state.prepare();
 	const result = await state.service.execute(42, action.actionId, { approved: false, sandboxId, call: write });
-	assert.equal(result.executed, false); assert.equal(state.rows[0].status, "declined"); assert.equal(state.calls.some(value => value.startsWith("PUT")), false);
+	assert.equal(result.executed, false); assert.equal(state.rows[0].status, "declined"); assert.equal(state.calls.includes("SAVE"), false);
 	assert.equal(state.recorded.some(event => event.kind === "tool.started"), false);
 	await assert.rejects(state.service.execute(42, action.actionId, { approved: true, sandboxId, call: write }), ConflictException);
 }));
@@ -259,7 +269,7 @@ test("large workspace files are read in bounded, repeatable chunks", async () =>
 	assert.throws(() => executableCall({ ...secondCall, arguments: '{"path":"src/main.py","offset":262145}' }, "plan"));
 }));
 
-test("workspace listing and account documents stay account scoped; document writes/deletes require approval", async () => enabled(async () => {
+test("private document reads and approved downloads stay account scoped", async () => enabled(async () => {
 	const seen: unknown[] = [];
 	const docs = {
 		list: async (account: number) => { seen.push(["list", account]); return { version: 1, documents: [{ id: "00000000-0000-4000-8000-000000000011", name: "Notes", content_bytes: 14 }] }; },
@@ -275,21 +285,32 @@ test("workspace listing and account documents stay account scoped; document writ
 	const readCall: AgentCall = { id: "readdoc", name: "read_document", arguments: '{"id":"00000000-0000-4000-8000-000000000011"}' };
 	const read = await state.prepare(readCall); assert.equal(read.requiresApproval, false);
 	const readResult = await state.service.execute(42, read.actionId, { approved: true, sandboxId, call: readCall }); assert.match(JSON.stringify(readResult), /private account note/);
-	const saveCall: AgentCall = { id: "savedoc", name: "save_document", arguments: '{"name":"Saved","content":"hello"}' };
-	const save = await state.prepare(saveCall); assert.equal(save.requiresApproval, true);
-	await state.service.execute(42, save.actionId, { approved: true, sandboxId, call: saveCall });
-	const deleteCall: AgentCall = { id: "deletedoc", name: "delete_document", arguments: '{"id":"00000000-0000-4000-8000-000000000011","name":"Notes"}' };
-	const remove = await state.prepare(deleteCall); assert.equal(remove.requiresApproval, true);
-	await state.service.execute(42, remove.actionId, { approved: true, sandboxId, call: deleteCall });
-	assert.deepEqual(seen.map(item => (item as unknown[])[0]), ["list", "get", "create", "delete"]);
+	for (const format of ["pdf", "docx", "xlsx", "pptx"]) {
+		const call = { id: format, name: "save_document", arguments: JSON.stringify({ name: "Saved.md", content: "hello", format }) };
+		const save = await state.prepare(call); assert.equal(save.requiresApproval, true);
+		const saved = await state.service.execute(42, save.actionId, { approved: true, sandboxId, call });
+		assert.deepEqual(JSON.parse(saved.result!.stdout), { id: "00000000-0000-4000-8000-000000000012", name: "Saved", content_bytes: 5, format });
+		assert.deepEqual(seen.at(-1), ["create", 42, { name: "Saved", content: "hello", runId }]);
+	}
 	assert.ok(seen.every(item => (item as unknown[])[1] === 42));
-	assert.equal((seen[3] as unknown[])[3], "Notes");
 }));
 
-test("concurrent approve/execute requests dispatch once and trust only observed broker output", async () => enabled(async () => {
+test("a document outside its requested export limits cannot produce a broken download receipt", async () => enabled(async () => {
+	const state = setup();
+	for (const [format, content] of [["xlsx", "cell\t".repeat(101)], ["pptx", "# Title\n".repeat(101)], ["pdf", "x\n".repeat(5001)]]) {
+		const call = { id: format, name: "save_document", arguments: JSON.stringify({ name: "Too large", format, content }) };
+		const challenge = await state.prepare(call);
+		const reply = await state.service.execute(42, challenge.actionId, { approved: true, sandboxId, call });
+		assert.equal(reply.result?.exitCode, 1);
+		assert.equal(reply.result?.stdout, "");
+	}
+	assert.equal(state.calls.includes("SAVE"), false);
+}));
+
+test("concurrent approve/execute requests dispatch a document save only once", async () => enabled(async () => {
 	const state = setup(); const action = await state.prepare(write);
 	const replies = await Promise.allSettled([state.service.execute(42, action.actionId, { approved: true, sandboxId, call: write }), state.service.execute(42, action.actionId, { approved: true, sandboxId, call: write })]);
-	assert.equal(replies.filter(value => value.status === "fulfilled").length, 1); assert.equal(state.calls.filter(value => value.startsWith("PUT")).length, 1);
+	assert.equal(replies.filter(value => value.status === "fulfilled").length, 1); assert.equal(state.calls.filter(value => value === "SAVE").length, 1);
 	await state.waitForEvent("tool.finished");
 	assert.equal(state.rows[0].status, "complete"); assert.ok(state.recorded.some(event => event.kind === "tool.finished"));
 	assert.deepEqual(state.recorded.map(event => event.kind), ["tool.approval", "tool.started", "tool.finished"]);
@@ -301,26 +322,26 @@ test("cross-account, changed arguments/workspace and non-boolean decisions canno
 	const state = setup(); const action = await state.prepare();
 	await assert.rejects(state.service.execute(43, action.actionId, { approved: true, sandboxId, call: write }), NotFoundException);
 	await assert.rejects(state.service.execute(42, action.actionId, { approved: true, sandboxId: "00000000-0000-4000-8000-000000000099", call: write }), ConflictException);
-	await assert.rejects(state.service.execute(42, action.actionId, { approved: true, sandboxId, call: { ...write, arguments: '{"path":"main.py","text":"changed"}' } }), ConflictException);
+	await assert.rejects(state.service.execute(42, action.actionId, { approved: true, sandboxId, call: { ...write, arguments: write.arguments.replace("pdf", "xlsx") } }), ConflictException);
 	await assert.rejects(state.service.execute(42, action.actionId, { approved: "true", sandboxId, call: write }), BadRequestException);
-	assert.equal(state.rows[0].status, "pending"); assert.equal(state.calls.some(value => value.startsWith("PUT")), false);
+	assert.equal(state.rows[0].status, "pending"); assert.equal(state.calls.includes("SAVE"), false);
 }));
 
 test("database claim failure prevents dispatch; outcome commit failure invalidates the workload", async () => enabled(async () => {
 	const before = setup(); const first = await before.prepare(); before.failClaim();
-	await assert.rejects(before.service.execute(42, first.actionId, { approved: true, sandboxId, call: write })); assert.equal(before.calls.some(value => value.startsWith("PUT")), false);
+	await assert.rejects(before.service.execute(42, first.actionId, { approved: true, sandboxId, call: write })); assert.equal(before.calls.includes("SAVE"), false);
 	const after = setup(); const second = await after.prepare(); after.failCommit();
 	await assert.rejects(after.service.execute(42, second.actionId, { approved: true, sandboxId, call: write }), ServiceUnavailableException);
 	assert.equal(after.rows[0].status, "failed"); assert.equal(after.calls.filter(value => value.startsWith("DELETE")).length, 1);
 }));
 
-test("an unconfirmed broker write fails closed and is never retried", async () => enabled(async () => {
-	const state = setup(); const action = await state.prepare(write); const request = state.broker.request;
-	state.broker.request = async (...args: Parameters<typeof request>) => { if (args[1] === "PUT") { state.calls.push("PUT interrupted"); throw new Error("Unconfirmed write"); } return request(...args); };
+test("an unconfirmed document save fails closed and is never retried", async () => enabled(async () => {
+	let attempts = 0;
+	const state = setup(undefined, { create: async () => { attempts++; throw new Error("Unconfirmed save"); } }); const action = await state.prepare(write);
 	await assert.rejects(state.service.execute(42, action.actionId, { approved: true, sandboxId, call: write }), ServiceUnavailableException);
 	await assert.rejects(state.service.execute(42, action.actionId, { approved: true, sandboxId, call: write }), ConflictException);
 	await state.waitForEvent("tool.failed");
-	assert.equal(state.calls.filter(value => value === "PUT interrupted").length, 1); assert.ok(state.recorded.some(event => event.kind === "tool.failed"));
+	assert.equal(attempts, 1); assert.ok(state.recorded.some(event => event.kind === "tool.failed"));
 }));
 
 test("desktop-scoped command tickets cannot dispatch through the web action service", async () => enabled(async () => {
@@ -350,17 +371,18 @@ test("cancellation immediately after the atomic claim prevents dispatch and cann
 	const state = setup(); const action = await state.prepare(write); const cancel = new AbortController();
 	const query = state.pool.query; state.pool.query = async (...args) => { const result = await query(...args); if (args[0].includes("SET status=$3")) cancel.abort(); return result; };
 	await assert.rejects(state.service.execute(42, action.actionId, { approved: true, sandboxId, call: write }, cancel.signal), ServiceUnavailableException);
-	assert.equal(state.calls.some(call => call.startsWith("PUT")), false); assert.equal(state.calls.some(call => call.startsWith("DELETE")), false);
+	assert.equal(state.calls.includes("SAVE"), false); assert.equal(state.calls.some(call => call.startsWith("DELETE")), false);
 	assert.equal(state.rows[0].status, "failed");
 	await assert.rejects(state.service.execute(42, action.actionId, { approved: true, sandboxId, call: write }), ConflictException);
 }));
 
 test("cancellation after dispatch uses independent cleanup and never retries the action", async () => enabled(async () => {
-	const state = setup(); const action = await state.prepare(write); const cancel = new AbortController();
+	const cancel = new AbortController(); let saves = 0;
+	const state = setup(undefined, { create: async () => { saves++; cancel.abort(); return { name: "Report" }; } }); const action = await state.prepare(write);
 	const request = state.broker.request;
-	state.broker.request = async (...args: Parameters<typeof request>) => { if (args[1] === "PUT") { state.calls.push("PUT interrupted"); cancel.abort(); return { path: "main.py", bytes: Buffer.byteLength("sensitive source text") }; } if (args[1] === "DELETE") { assert.equal(cancel.signal.aborted, true); assert.equal(args[4]?.aborted, false); } return request(...args); };
+	state.broker.request = async (...args: Parameters<typeof request>) => { if (args[1] === "DELETE") { assert.equal(cancel.signal.aborted, true); assert.equal(args[4]?.aborted, false); } return request(...args); };
 	await assert.rejects(state.service.execute(42, action.actionId, { approved: true, sandboxId, call: write }, cancel.signal), ServiceUnavailableException);
-	assert.equal(state.calls.filter(call => call === "PUT interrupted").length, 1); assert.equal(state.calls.filter(call => call.startsWith("DELETE")).length, 1);
+	assert.equal(saves, 1); assert.equal(state.calls.filter(call => call.startsWith("DELETE")).length, 1);
 	assert.equal(state.rows[0].status, "failed");
 }));
 
@@ -369,7 +391,7 @@ test("an unavailable recorder cannot block dispatch or become one-shot execution
 	let release!: () => void; const paused = new Promise<void>(resolve => { release = resolve; });
 	state.events.record = async () => paused;
 	const reply = await state.service.execute(42, action.actionId, { approved: true, sandboxId, call: write });
-	assert.equal(reply.executed, true); assert.equal(state.calls.filter(call => call.startsWith("PUT")).length, 1);
+	assert.equal(reply.executed, true); assert.equal(state.calls.filter(call => call === "SAVE").length, 1);
 	await assert.rejects(state.service.execute(42, action.actionId, { approved: true, sandboxId, call: write }), ConflictException);
 	release();
 }));

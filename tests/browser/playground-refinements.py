@@ -56,7 +56,7 @@ def respond(route):
         if request.post_data_json["message"] == "Fixture response only":
             assert "Fixture source" in request.post_data_json["contexts"][0]["text"]
         text = "\n\n".join(f"Fixture paragraph {i}. A long response to exercise transcript scrolling." for i in range(35))
-        route.fulfill(status=200, content_type="text/event-stream", body="data: " + json.dumps({"delta": text, "done": True}) + "\n\ndata: [DONE]\n\n")
+        route.fulfill(status=200, content_type="text/event-stream", body="data: " + json.dumps({"delta": text, "done": True, "usage": {"prompt_tokens": 900}}) + "\n\ndata: [DONE]\n\n")
         return
     elif path == "/api/playground/compact":
         body = request.post_data_json
@@ -71,11 +71,10 @@ def respond(route):
     route.fulfill(status=200, content_type="application/json", body=json.dumps(data))
 
 
-def assert_menu_below_nav(page):
+def assert_menu_in_viewport(page):
     expect(page.get_by_role("menu")).to_be_visible()
     bounds = page.get_by_role("menu").bounding_box()
-    nav = page.locator(".header_body").bounding_box()
-    assert bounds["y"] >= nav["y"] + nav["height"], (bounds, nav)
+    assert bounds["y"] >= 0
     assert bounds["y"] + bounds["height"] <= page.viewport_size["height"] + 1
     assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= page.viewport_size["width"] + 1
 
@@ -94,8 +93,9 @@ try:
         page.goto(os.environ.get("PLAYGROUND_BROWSER_URL", f"http://127.0.0.1:{server.server_port}"))
         expect(page.get_by_role("heading", name="What can I help with?")).to_be_visible()
         page.evaluate("document.fonts.ready")
-        nav = page.locator(".header_body").bounding_box()
-        assert page.locator(".pgw").bounding_box()["y"] >= nav["y"] + nav["height"]
+        expect(page.locator(".header_body")).to_have_count(0)
+        assert page.locator(".pgw").bounding_box()["y"] == 0
+        expect(page.locator(".pgw")).to_have_css("background-color", "rgb(0, 0, 0)")
         page.get_by_role("button", name="Expand navigation labels").click()
         expect(page.locator(".pgw-nav-label", has_text="Instructions")).to_be_visible()
         expect(page.locator("#pgw-conversations")).to_have_count(0)
@@ -112,7 +112,7 @@ try:
         expect(page.get_by_text("Offline temporary files · no code execution", exact=True)).to_be_visible()
         page.get_by_role("button", name="Close workspace", exact=True).click()
         page.get_by_role("button", name="Context usage", exact=True).click()
-        assert_menu_below_nav(page)
+        assert_menu_in_viewport(page)
         page.get_by_role("menuitemradio", name="32K", exact=True).click()
         expect(page.get_by_role("menuitemradio", name="32K", exact=True)).to_have_attribute("aria-checked", "true")
         page.keyboard.press("Escape")
@@ -139,7 +139,7 @@ try:
         expect(page.get_by_role("heading", name="Notices")).to_be_visible()
         page.get_by_role("button", name="Notices", exact=True).click()
         page.get_by_role("button", name="Attach files", exact=True).click()
-        assert_menu_below_nav(page)
+        assert_menu_in_viewport(page)
         expect(page.get_by_role("menuitem", name="Images", exact=True)).to_be_visible()
         page.keyboard.press("Escape")
         expect(page.get_by_role("menu")).to_have_count(0)
@@ -148,11 +148,11 @@ try:
         compact = page.get_by_role("button", name="Compact now", exact=True)
         expect(compact).to_be_disabled()
         power.click()
-        assert_menu_below_nav(page)
+        assert_menu_in_viewport(page)
         page.get_by_role("menuitemradio", name="Aggressive", exact=False).click()
         expect(power).to_contain_text("Aggressive")
         page.get_by_role("button", name="Model", exact=True).click()
-        assert_menu_below_nav(page)
+        assert_menu_in_viewport(page)
         page.keyboard.press("Escape")
         expect(page.get_by_role("menu")).to_have_count(0)
         page.screenshot(path=str(directory / "desktop-web.png"), full_page=True)
@@ -194,11 +194,13 @@ try:
         expect(compact).to_be_enabled()
         compact.click()
         expect(page.get_by_text("Context compacted · 900 → 200 tokens")).to_be_visible()
+        page.get_by_role("button", name="Context usage", exact=True).click()
+        expect(page.locator(".pgw-context-popup-heading")).to_contain_text("200 / ")
+        page.keyboard.press("Escape")
         expect(page.get_by_text("Second exchange", exact=True)).to_be_visible()
         page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
         page.evaluate("window.scrollTo({top:0,behavior:'instant'})")
-        nav = page.locator(".header_body").bounding_box()
-        assert page.locator(".pgw-topbar").bounding_box()["y"] >= nav["y"] + nav["height"]
+        assert page.locator(".pgw-topbar").bounding_box()["y"] == 0
         for width, height in [(320, 568), (390, 844), (1024, 600)]:
             page.set_viewport_size({"width": width, "height": height})
             page.get_by_role("button", name="New conversation", exact=True).click()
@@ -206,11 +208,11 @@ try:
             expect(power).to_be_in_viewport()
             expect(page.get_by_role("button", name="Web Playground instructions")).to_be_in_viewport()
             page.get_by_role("button", name="Attach files", exact=True).click()
-            assert_menu_below_nav(page)
+            assert_menu_in_viewport(page)
             page.keyboard.press("Escape")
             expect(page.get_by_role("menu")).to_have_count(0)
             page.get_by_role("button", name="Model", exact=True).click()
-            assert_menu_below_nav(page)
+            assert_menu_in_viewport(page)
             page.keyboard.press("Escape")
             expect(page.get_by_role("menu")).to_have_count(0)
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
@@ -235,6 +237,8 @@ try:
         page.keyboard.press("Escape")
         native_requests, executions, sandbox_requests = [], [], []
         sandbox_id = "00000000-0000-4000-8000-000000000043"
+        document_id = str(uuid.uuid4())
+        pending_turns = []
         challenge = {"version": 1, "actionId": str(uuid.uuid4()), "runId": "exec-" + "a" * 24, "sandboxId": sandbox_id,
                      "toolCallId": "unified_write", "requiresApproval": True, "expiresAt": 4102444800}
         def agent_fixture(route):
@@ -247,16 +251,32 @@ try:
                         "interactionProtocols": ["question-v1"], "conversationProtocol": "completed-turns-v1"}
             elif path.endswith("/turn"):
                 native_requests.append(body)
-                calls = [{"id": "unified_write", "name": "write_file", "arguments": '{"path":"fixture.txt","text":"fixture-only"}'}] if body["mode"] == "build" and len(native_requests) == 1 else []
-                data = {"version": 1, "runId": "dsk-" + str(len(native_requests)).zfill(24), "settlement": "succeeded", "text": "Plan fixture answer" if body["mode"] == "plan" else "Build fixture answer",
+                calls = [{"id": "unified_write", "name": "save_document", "arguments": '{"name":"Fixture","format":"pdf","content":"fixture-only"}'}] if body["mode"] == "build" and len(native_requests) == 1 else []
+                text = "Plan fixture answer" if body["mode"] == "plan" else "Build fixture answer"
+                if body["message"] == "Create a PDF":
+                    if not body["history"]:
+                        assert json.loads(body["conversation"][-1]["history"][0]["tool_results"][0]["content"])["refused"]
+                        calls = [{"id": "save_pdf", "name": "save_document", "arguments": '{"name":"Report","format":"pdf","content":"Private notes"}'}]
+                    else:
+                        text = "## Report ready\n\n| Item | Status |\n| --- | --- |\n| **Report** | Saved |\n\n![remote](https://example.invalid/tracker) [blocked](javascript:alert(1))"
+                data = {"version": 1, "runId": "dsk-" + str(len(native_requests)).zfill(24), "settlement": "succeeded", "text": text,
                         "finish_reason": "tool_calls" if calls else "stop", "tool_calls": calls, "usage": {"prompt_tokens": 100, "completion_tokens": 10},
                         "action_tickets": [{"tool_call_id": c["id"], "token": "e30." + "a" * 43, "expires_at": 4102444800} for c in calls]}
             elif path.endswith("/execute"):
                 executions.append(body)
-                assert body["approved"] is False, "This fixture deliberately denies every command"
-                data = {**challenge, "status": "declined", "executed": False}
+                if body["approved"]:
+                    assert body["call"]["id"] == "save_pdf"
+                    receipt = {"id": document_id, "name": "Report", "content_bytes": 13, "format": "pdf"}
+                    data = {**challenge, "status": "complete", "executed": True,
+                            "result": {"stdout": json.dumps(receipt), "stderr": "", "exitCode": 0, "timedOut": False, "truncated": False, "durationMs": 1}}
+                else:
+                    data = {**challenge, "status": "declined", "executed": False}
             else:
+                challenge.update(actionId=str(uuid.uuid4()), toolCallId=body["call"]["id"])
                 data = challenge
+            if path.endswith("/turn") and body["message"] == "Create a PDF" and not body["history"]:
+                pending_turns.append((route, data))
+                return
             route.fulfill(status=200, content_type="application/json", body=json.dumps(data))
         def sandbox_fixture(route):
             sandbox_requests.append((route.request.method, urlparse(route.request.url).path))
@@ -283,17 +303,39 @@ try:
         assert native_requests[0]["conversation"][0]["message"] == "Remember this shared thread"
         assert native_requests[0]["input_context_tokens"] == 262144
         assert native_requests[0]["model"] == "lfm3_omni_2b_q4_k_m" and native_requests[0]["thinking_level"] == "off"
-        assert "write_file" in [tool["name"] for tool in native_requests[0]["tools"]]
+        assert [tool["name"] for tool in native_requests[0]["tools"] if tool["effect"] == "mutation"] == ["save_document"]
         assert "run_command" not in [tool["name"] for tool in native_requests[0]["tools"]]
         assert executions == []
         page.get_by_role("button", name="Deny", exact=True).click()
         expect(approval).to_have_count(0)
         expect(tool.locator("summary")).to_contain_text("Refused")
         tool.locator("summary").click()
-        expect(tool.locator("pre").first).to_contain_text("fixture.txt")
+        expect(tool.locator("pre").first).to_contain_text("fixture-only")
         assert len(executions) == 1 and executions[0]["approved"] is False
         expect(page.get_by_text("Remember this shared thread", exact=True)).to_be_visible()
         expect(page.get_by_role("button", name="Stop generation")).to_have_count(0)
+        expect(page.locator(".pgw-document-chip")).to_have_count(0)
+        page.get_by_role("button", name="Context usage", exact=True).click()
+        expect(page.get_by_text("Last input: <1%", exact=False)).to_be_visible()
+        page.keyboard.press("Escape")
+        page.get_by_label("Message", exact=True).fill("Create a PDF")
+        with page.expect_request("**/api/playground/agent/turn"):
+            page.get_by_role("button", name="Send message", exact=True).click()
+        expect(page.get_by_text("Create a PDF", exact=True)).to_be_visible()
+        page.get_by_role("button", name="Context usage", exact=True).click()
+        expect(page.locator(".pgw-context-popup-heading")).to_contain_text("100 / 262,144")
+        page.keyboard.press("Escape")
+        pending_route, pending_data = pending_turns.pop()
+        pending_route.fulfill(status=200, json=pending_data)
+        expect(approval).to_be_visible()
+        approval.get_by_role("button", name="Allow once").click()
+        link = page.get_by_role("link", name="Download Report.pdf")
+        expect(link).to_have_attribute("href", f"/api/playground/documents/{document_id}/export/pdf")
+        expect(link).to_have_attribute("download", "Report.pdf")
+        expect(page.get_by_role("heading", name="Report ready")).to_be_visible()
+        expect(page.locator(".pgw-message-text td strong")).to_have_text("Report")
+        expect(page.locator(".pgw-message-text img,.pgw-message-text a")).to_have_count(0)
+        page.screenshot(path=str(directory / "build-download.png"))
         # A public repository is copied only after an explicit, themed confirmation; the
         # agent receives a workspace note instead of the repository text in its prompt.
         page.get_by_role("button", name="Add GitHub project").click()
@@ -325,6 +367,7 @@ try:
             page.wait_for_timeout(50)
         assert len(native_requests) > turn_before, native_requests
         staged_turn = native_requests[turn_before]
+        assert document_id in staged_turn["conversation"][-1]["history"][0]["tool_results"][0]["content"]
         assert "Inspect the repository" in staged_turn["message"]
         assert "Fixture source" not in staged_turn["message"], "staged repository text must not be sent as prompt excerpts"
         assert "copied into /workspace" in staged_turn["message"]

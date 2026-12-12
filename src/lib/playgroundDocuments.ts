@@ -1,3 +1,5 @@
+import type { AgentInvocation } from "./playgroundAgentLoop";
+
 /**
  * Client access to the server's account-scoped Playground documents (see
  * `nestjs-backend/src/desktop/playground-documents.service.ts`, proxied through
@@ -28,7 +30,25 @@ export type PlaygroundDocument = PlaygroundDocumentRef & {
 	content: string;
 };
 
-export type DocumentFrame = { id: string; name: string; bytes: number };
+export type ExportFormat = "pdf" | "docx" | "xlsx" | "pptx";
+export type DocumentFrame = { id: string; name: string; bytes: number; format?: ExportFormat };
+
+export function isDocumentFrame(value: unknown): value is DocumentFrame {
+	return isRecord(value) && typeof value.id === "string" && UUID_PATTERN.test(value.id) &&
+		typeof value.name === "string" && !!value.name.trim() && value.name.length <= MAX_DOCUMENT_NAME &&
+		Number.isSafeInteger(value.bytes) && Number(value.bytes) >= 0 &&
+		(value.format === undefined || (typeof value.format === "string" && /^(pdf|docx|xlsx|pptx)$/.test(value.format)));
+}
+
+/** Only an executed save receipt can supply a download, never assistant prose or file output. */
+export function savedDownload({ call, result, refused, truncated }: AgentInvocation): DocumentFrame | null {
+	if (call.name !== "save_document" || refused || truncated || result.timedOut || result.exitCode !== 0) return null;
+	try {
+		const row = JSON.parse(result.stdout);
+		const frame = { id: row.id, name: row.name, bytes: row.content_bytes, format: row.format };
+		return isDocumentFrame(frame) && frame.format && frame.format === JSON.parse(call.arguments).format.toLowerCase() ? frame : null;
+	} catch { return null; }
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return Boolean(value && typeof value === "object" && !Array.isArray(value));
@@ -72,8 +92,7 @@ export async function createDocument(name: string, markdown: string): Promise<Pl
 	} catch { return null; }
 }
 
-/** Download one document through the user's own session, as a local markdown file. */
-export type DocumentFormat = "md" | "pdf" | "docx" | "pptx" | "xlsx";
+export type DocumentFormat = "md" | ExportFormat;
 export async function downloadDocument(uuid: string, name: string, format: DocumentFormat = "md"): Promise<string | null> {
 	if (!UUID_PATTERN.test(uuid)) return null;
 	try {
@@ -104,7 +123,7 @@ export async function deleteDocument(uuid: string): Promise<boolean> {
 	} catch { return false; }
 }
 
-function fileNameFor(name: string, format: DocumentFormat): string {
+export function fileNameFor(name: string, format: DocumentFormat): string {
 	const safe = name.replace(/[\x00-\x1f\x7f\\/:*?"<>|]/g, " ").replace(/\s+/g, " ").trim().slice(0, MAX_DOCUMENT_NAME);
 	return `${safe || "document"}.${format}`;
 }

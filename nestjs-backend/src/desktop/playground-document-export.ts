@@ -1,5 +1,5 @@
 import { BadRequestException } from "@nestjs/common";
-import { Document, Packer, Paragraph } from "docx";
+import { Document, HeadingLevel, Packer, Paragraph } from "docx";
 import ExcelJS from "exceljs";
 import PDFDocument from "pdfkit";
 import PptxGenJS from "pptxgenjs";
@@ -15,32 +15,61 @@ export const EXPORT_MIME = {
 } as const;
 export type ExportFormat = keyof typeof EXPORT_MIME;
 
-/** Basic, bounded text export. Spreadsheet cells are always strings, never formulas. */
-export async function exportDocument(name: string, content: string, format: ExportFormat): Promise<Buffer> {
+/** Check the same limits before promising a download and when rendering it. */
+export function exportLines(name: string, content: string, format: ExportFormat): string[] {
 	if (typeof content !== "string" || content.length > MAX_DOCUMENT_CONTENT_LENGTH || typeof name !== "string" || name.length > 120) throw new BadRequestException("Invalid document content.");
 	const lines = content.replace(/\r\n?/g, "\n").split("\n");
 	if (lines.length > 5000) throw new BadRequestException("Document has too many lines to export.");
-	if (format === "docx") return Packer.toBuffer(new Document({ sections: [{ children: lines.map(line => new Paragraph(line)) }] }));
+	if (format === "xlsx") for (const line of lines) {
+		const cells = line.split("\t");
+		if (cells.length > 100 || cells.some(cell => cell.length > 32767)) throw new BadRequestException("Spreadsheet row exceeds export limits.");
+	}
+	if (format === "pptx" && (lines.reduce((n, line) => n + Math.max(1, Math.ceil(line.length / 90)), 0) > 1200 ||
+		lines.filter(line => /^#{1,3}\s+/.test(line)).length > 100)) throw new BadRequestException("Presentation exceeds export limits.");
+	return lines;
+}
+
+/** Spreadsheet cells are always strings, never formulas. */
+export async function exportDocument(name: string, content: string, format: ExportFormat): Promise<Buffer> {
+	const lines = exportLines(name, content, format);
+	if (format === "docx") return Packer.toBuffer(new Document({ sections: [{ children: lines.map(line => {
+		const heading = line.match(/^(#{1,3})\s+(.+)$/);
+		return heading ? new Paragraph({ text: heading[2], heading: [HeadingLevel.HEADING_1, HeadingLevel.HEADING_2, HeadingLevel.HEADING_3][heading[1].length - 1] }) : new Paragraph(line);
+	}) }] }));
 	if (format === "xlsx") {
 		const workbook = new ExcelJS.Workbook(); const sheet = workbook.addWorksheet("Document");
 		// Tab-separated input produces columns; plain text uses one cell per line.
 		for (const line of lines) {
 			const cells = line.split("\t");
-			if (cells.length > 100 || cells.some(cell => cell.length > 32767)) throw new BadRequestException("Spreadsheet row exceeds export limits.");
 			sheet.addRow(cells);
 		}
+		sheet.columns.forEach(column => { column.width = 24; });
+		sheet.getRow(1).font = { bold: true };
+		sheet.eachRow(row => { row.alignment = { vertical: "top", wrapText: true }; });
 		return Buffer.from(await workbook.xlsx.writeBuffer());
 	}
 	if (format === "pptx") {
-		// Split long paragraphs into short lines; presentation design is intentionally basic.
-		const pieces = lines.flatMap(line => line.match(/[\s\S]{1,90}/g) || [""]);
-		if (pieces.length > 1200) throw new BadRequestException("Document is too long for a basic presentation export.");
 		const pptx = new PptxGenJS(); pptx.layout = "LAYOUT_WIDE";
-		for (let i = 0; i < pieces.length; i += 6) {
+		let title = name, body: string[] = [];
+		const flush = () => {
 			const slide = pptx.addSlide();
-			slide.addText(name, { x: 0.5, y: 0.3, w: 12.3, h: 0.5, fontSize: 20, bold: true });
-			slide.addText(pieces.slice(i, i + 6).join("\n"), { x: 0.5, y: 1, w: 12.3, h: 6, fontSize: 16, breakLine: false });
+			slide.addText(title, { x: 0.6, y: 0.4, w: 12, h: 0.9, fontSize: 28, bold: true, color: "203453", fit: "shrink" });
+			slide.addText(body.join("\n"), { x: 0.6, y: 1.6, w: 12, h: 5.3, fontSize: 20, valign: "top", fit: "shrink", paraSpaceAfter: 12 });
+			body = [];
+		};
+		for (const line of lines) {
+			const heading = line.match(/^#{1,3}\s+(.+)$/);
+			if (heading) {
+				if (body.length || title !== name) flush();
+				title = heading[1];
+			} else if (line.trim()) {
+				for (const piece of line.match(/.{1,90}/gu) ?? []) {
+					if (body.length === 6) flush();
+					body.push(piece);
+				}
+			}
 		}
+		flush();
 		return Buffer.from(await pptx.write({ outputType: "nodebuffer" }) as Buffer);
 	}
 	if (format === "pdf") {
@@ -50,7 +79,13 @@ export async function exportDocument(name: string, content: string, format: Expo
 		const local = join("public", "fonts", "poppins-v24-devanagari_latin_latin-ext-regular.ttf");
 		const font = [embedded, join(process.cwd(), local), join(process.cwd(), "..", local)].find(existsSync);
 		if (!font) throw new Error("Document export font is unavailable.");
-		pdf.font(font).fontSize(16).text(name).moveDown().fontSize(10).text(content);
+		pdf.font(font).fontSize(18).text(name).moveDown();
+		for (const line of lines) {
+			const heading = line.match(/^#{1,3}\s+(.+)$/);
+			if (heading) pdf.fontSize(14).text(heading[1]).moveDown(0.35);
+			else if (line.trim()) pdf.fontSize(10).text(line, { lineGap: 2 });
+			else pdf.moveDown(0.5);
+		}
 		pdf.end(); return result;
 	}
 	throw new BadRequestException("Unsupported document format.");

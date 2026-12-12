@@ -1,15 +1,23 @@
 "use client";
 
-import { Fragment, useState } from "react";
+import { useState } from "react";
+import Markdown, { type Components } from "react-markdown";
+import remarkGfm from "remark-gfm";
 import WorkspaceIcon from "./WorkspaceIcon";
 
-function inline(text: string) {
-	return text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g).map((part, index) => {
-		if (part.startsWith("`") && part.endsWith("`")) return <code key={index}>{part.slice(1, -1)}</code>;
-		if (part.startsWith("**") && part.endsWith("**")) return <strong key={index}>{part.slice(2, -2)}</strong>;
-		return <Fragment key={index}>{part}</Fragment>;
-	});
-}
+const components: Components = {
+	a: ({ href, children }) => href && /^https?:\/\//i.test(href)
+		? <a href={href} target="_blank" rel="noopener noreferrer nofollow">{children}</a> : <>{children}</>,
+	img: ({ alt }) => <>{alt}</>,
+	table: ({ children }) => <div className="pgw-table"><table>{children}</table></div>,
+	pre: ({ node, children }) => {
+		const code = node?.children[0];
+		if (code?.type !== "element" || code.tagName !== "code") return <pre>{children}</pre>;
+		const language = String(code.properties.className || "").replace(/^language-/, "");
+		const text = code.children.map(child => child.type === "text" ? child.value : "").join("");
+		return <CodeBlock language={language} code={text.replace(/\n$/, "")} />;
+	},
+};
 
 function CodeBlock({ language, code }: { language: string; code: string }) {
 	const [copied, setCopied] = useState(false);
@@ -32,17 +40,5 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
 
 /** Render model text as React nodes: model-produced HTML is never executed. */
 export default function PlaygroundMessageContent({ text }: { text: string }) {
-	const parts = text.split(/```([^\n`]*)\n([\s\S]*?)(?:```|$)/g);
-	return <div className="pgw-message-text">{parts.map((part, index) => {
-		if (index % 3 === 1) return null;
-		if (index % 3 === 2) return <CodeBlock key={index} language={parts[index - 1].trim()} code={part.replace(/\n$/, "")} />;
-		return part.split(/\n\s*\n/).filter(Boolean).map((paragraph, p) => {
-			const heading = paragraph.match(/^(#{1,3})\s+(.+)$/);
-			if (heading) return <h3 key={`${index}-${p}`}>{inline(heading[2])}</h3>;
-			const lines = paragraph.split("\n");
-			if (lines.every((line) => /^\s*[-*]\s+/.test(line))) return <ul key={`${index}-${p}`}>{lines.map((line, l) => <li key={l}>{inline(line.replace(/^\s*[-*]\s+/, ""))}</li>)}</ul>;
-			if (lines.every((line) => /^\s*\d+\.\s+/.test(line))) return <ol key={`${index}-${p}`}>{lines.map((line, l) => <li key={l}>{inline(line.replace(/^\s*\d+\.\s+/, ""))}</li>)}</ol>;
-			return <p key={`${index}-${p}`}>{inline(paragraph)}</p>;
-		});
-	})}</div>;
+	return <div className="pgw-message-text"><Markdown skipHtml remarkPlugins={[remarkGfm]} components={components}>{text}</Markdown></div>;
 }

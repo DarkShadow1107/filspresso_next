@@ -10,14 +10,17 @@ import PlaygroundAgentQuestion from "./PlaygroundAgentQuestion";
 import PlaygroundProjectPanel from "./PlaygroundProjectPanel";
 import WorkspacePicker from "./WorkspacePicker";
 import WorkspaceIcon from "./WorkspaceIcon";
+import PlaygroundMessageContent from "./PlaygroundMessageContent";
+import DocumentDownload from "./DocumentDownload";
+import { savedDownload } from "@/lib/playgroundDocuments";
 
 /** In the production client, setup is a disclosure beside the one shared composer. */
 export function InlineAgentWorkspace({ workspace, model, mode, busy }: { workspace: HostedAgentWorkspace; model: string; mode: "plan" | "build"; busy: boolean }) {
 	const state = React.useSyncExternalStore(workspace.subscribe, workspace.getSnapshot, workspace.getSnapshot);
 	return <details className="pgw-workspace-options"><summary><WorkspaceIcon name="file" width={15} />Workspace<span>{state.workspace ? "Connected · offline" : "Not started"}</span></summary>
-		<p>{mode === "plan" ? "Read-only workspace and account-document tools." : "Build may edit workspace files and save or delete account documents."} Tool settings decide whether each action is allowed, asks, or is denied. Selecting a mode does not start a workspace.</p>
+		<p>{mode === "plan" ? "Read-only workspace and account-document tools." : "Build reads files and creates new PDF, DOCX, XLSX or PPTX downloads. Existing files are read-only."} Tool settings decide whether each action is allowed, asks, or is denied. Selecting a mode does not start a workspace.</p>
 		<div className="pgw-history-actions"><button type="button" className="pgw-outlined-button" disabled={busy} onClick={() => void workspace.check()}>Check availability</button><button type="button" className="pgw-outlined-button" disabled={busy || !state.executionEnabled || !state.models.includes(model) || !!state.workspace || !!state.quarantined} onClick={() => void workspace.startSandbox()}>Start workspace</button>{(state.workspace || state.quarantined) && <button type="button" className="pgw-text-button" disabled={state.phase === "stopping"} onClick={() => void workspace.stop()}>{state.quarantined ? "Retry discard" : "Discard workspace"}</button>}</div>
-		{state.workspace && <PlaygroundProjectPanel key={state.workspace.id} workspace={workspace} busy={busy} readOnly={mode === "plan"} />}
+		{state.workspace && <PlaygroundProjectPanel key={state.workspace.id} workspace={workspace} busy={busy} readOnly />}
 		<p className="pgw-sidebar-note">Temporary hosted files, never your original folder. Stop/discard cancels pending approvals. Model turns and summaries are metered.</p>
 	</details>;
 }
@@ -38,13 +41,19 @@ export function FreshActionApproval({ approval, decide }: { approval: AgentAppro
 		setSubmitted(true);
 		decide(approval.id, approved);
 	};
+	const proposal = approval.call.name === "save_document" ? JSON.parse(approval.call.arguments) : null;
 	return <section aria-label="Fresh action approval" className="pgw-recorded-event pgw-tool-approval">
-		<h2>Allow <code>{approval.call.name}</code>?</h2>
+		{proposal ? <>
+			<h2>Create {proposal.format.toUpperCase()} · {proposal.name}?</h2>
+			<p>Save a new private document and add its download link to this reply.</p>
+			<pre>{proposal.content}</pre>
+			<details><summary>Exact tool arguments</summary><pre>{approval.call.arguments}</pre></details>
+		</> : <><h2>Allow <code>{approval.call.name}</code>?</h2>
 		<p>{approval.call.name === "web_search" ? "Sends this query to an external search provider."
 			: approval.call.name === "research_web" ? "Sends this query to a search provider and reads up to three public pages."
 			: approval.call.name === "fetch_page" ? "Requests this public URL from the server."
 			: approval.call.name.includes("document") ? "This action affects your account documents." : "This action applies to your temporary workspace."}</p>
-		<pre>{approval.call.arguments}</pre>
+		<pre>{approval.call.arguments}</pre></>}
 		<footer><small>{approval.effect} · Workspace {approval.workspace.id}</small>
 			<button type="button" className="pgw-text-button" disabled={submitted} onClick={() => respond(false)}>Deny</button>
 			<button type="button" className="pgw-primary-button" disabled={submitted} onClick={() => respond(true)}>Allow once</button>
@@ -69,8 +78,8 @@ export default function PlaygroundAgentWorkspace({ context, initialMode = "plan"
 		return () => { void workspace.stop(true); window.removeEventListener("session-update", changed); window.removeEventListener("storage", changed); };
 	}, [workspace]);
 	return <section className="pgw-agent-review" aria-label="Agent sandbox workspace">
-		<div className="pgw-section-heading"><div><span className="pgw-eyebrow">Hosted workspace</span><h1>Plan & build</h1><p>Explore first. Make reviewed changes when you’re ready.</p></div></div>
-		<div className="pgw-mode-row"><WorkspacePicker label="Agent workspace mode" value={mode} disabled={busy || state.conversationTurns > 0} icon={mode === "build" ? "edit" : "brain"} options={[...(onChat ? [{ key: "chat", label: "Chat" }] : []), { key: "plan", label: "Plan" }, { key: "build", label: "Build" }]} onChange={value => { if (value === "chat") onChat?.(); else setMode(value === "build" ? "build" : "plan"); }} /><span>{mode === "plan" ? "Read-only workspace/documents. Tool permissions still apply." : "Build can change workspace files and account documents. No command execution."}</span></div>
+		<div className="pgw-section-heading"><div><span className="pgw-eyebrow">Hosted workspace</span><h1>Plan & build</h1><p>Explore your files or create a downloadable document.</p></div></div>
+		<div className="pgw-mode-row"><WorkspacePicker label="Agent workspace mode" value={mode} disabled={busy || state.conversationTurns > 0} icon={mode === "build" ? "edit" : "brain"} options={[...(onChat ? [{ key: "chat", label: "Chat" }] : []), { key: "plan", label: "Plan" }, { key: "build", label: "Build" }]} onChange={value => { if (value === "chat") onChat?.(); else setMode(value === "build" ? "build" : "plan"); }} /><span>{mode === "plan" ? "Read-only workspace/documents. Tool permissions still apply." : "Build creates new PDF, DOCX, XLSX or PPTX downloads. Existing files are read-only."}</span></div>
 		<p className="pgw-agent-meta">{isPlaygroundModelKey(context.model) ? MODEL_LABEL_BY_KEY[context.model] : "Unavailable model"} · {formatContextTokens(context.inputContextTokens)} · {state.workspace ? "Sandbox ready · offline" : "Workspace not started"}</p>
 		<div className="pgw-history-actions">
 			<button type="button" className="pgw-outlined-button" disabled={busy} onClick={() => void workspace.check()}>Check availability</button>
@@ -82,7 +91,7 @@ export default function PlaygroundAgentWorkspace({ context, initialMode = "plan"
 		{state.error && <p role="alert">{state.error}</p>}
 		{state.workspace && <PlaygroundProjectPanel key={state.workspace.id} workspace={workspace} busy={busy} />}
 		<form onSubmit={event => { event.preventDefault(); void workspace.run(context, mode, prompt); }}>
-			<label className="pgw-agent-composer"><span className="pgw-sr-only">Agent request or follow-up</span><textarea aria-label="Agent workspace request" placeholder={mode === "plan" ? "What would you like to explore?" : "Describe a change to build…"} rows={3} maxLength={8000} disabled={state.phase === "stopping"} value={prompt} onChange={event => setPrompt(event.target.value)} /></label>
+			<label className="pgw-agent-composer"><span className="pgw-sr-only">Agent request or follow-up</span><textarea aria-label="Agent workspace request" placeholder={mode === "plan" ? "What would you like to explore?" : "Describe the document you need…"} rows={3} maxLength={8000} disabled={state.phase === "stopping"} value={prompt} onChange={event => setPrompt(event.target.value)} /></label>
 			<div className="pgw-history-actions"><button type="submit" className="pgw-primary-button" disabled={busy || state.requiresReset || !state.workspace || !state.executionEnabled || !state.models.includes(context.model) || !prompt.trim()}>Send · metered</button>
 			{["running", "awaiting_question", "awaiting_approval"].includes(state.phase) && <button type="button" className="pgw-text-button" disabled={!!state.queuedPrompt || !prompt.trim()} onClick={() => { if (workspace.queueFollowUp(context, mode, prompt)) setPrompt(""); }}>Queue follow-up · metered</button>}</div>
 			{state.queuedPrompt && <><p>Queued after successful completion only: {state.queuedPrompt}</p><button type="button" className="pgw-text-button" onClick={workspace.cancelQueued}>Cancel queued follow-up</button></>}
@@ -90,15 +99,18 @@ export default function PlaygroundAgentWorkspace({ context, initialMode = "plan"
 		{state.requiresReset && <p role="alert">This run did not complete. Stop and discard before starting fresh; partial execution history is not silently reused.</p>}
 		{state.pendingApproval && <FreshActionApproval key={state.pendingApproval.id} approval={state.pendingApproval} decide={workspace.decide} />}
 		{state.pendingQuestion && <PlaygroundAgentQuestion key={state.pendingQuestion.id} challenge={state.pendingQuestion} answer={workspace.answer} />}
-		<ol className="pgw-recorded-events" aria-label="Agent activity and tool output">{state.events.map((event, index) => <li key={index} className="pgw-recorded-event">
+		<ol className="pgw-recorded-events" aria-label="Agent activity and tool output">{state.events.map((event, index) => {
+			const download = event.kind === "tool.finished" && savedDownload(event.invocation);
+			return <li key={index} className="pgw-recorded-event">
 			{event.kind === "user.message" ? <><h3>You</h3><pre>{event.text}</pre></> : event.kind === "question.required" ? <p>Agent asked for clarification. This is not an execution request.</p> : event.kind === "question.answered" ? <><h3>Your clarification answers · not execution consent</h3><pre>{JSON.stringify(event.decision.answers, null, 2)}</pre></> : event.kind === "model.receipt" ? <p>{event.runId} · {event.usage.prompt_tokens} input / {event.usage.completion_tokens} output tokens · Settlement recorded</p> :
 				event.kind === "context.compacted" ? <details><summary>Context compacted · {event.context.tokensBefore} → {event.context.tokensAfter} tokens · {event.context.consumedGroups} older complete groups summarized</summary><p>Quoted memory, not approval or execution evidence. Original local activity is retained; summary tokens are included in the turn receipt.</p><pre>{event.context.summary}</pre></details> :
-				event.kind === "message" ? <><h3>Model answer · claims require tool evidence</h3><pre>{event.text}</pre></> :
+				event.kind === "message" ? <PlaygroundMessageContent text={event.text} /> :
 					event.kind === "tool.proposed" ? <><h3>{event.call.name} · proposed, not yet executed</h3><pre>{event.call.arguments}</pre></> :
 							event.kind === "approval.required" ? <p>Checking permission for {event.approval.call.name}. This event is not approval.</p> :
 							event.kind === "tool.finished" ? <><h3>{event.invocation.call.name} · tool result</h3><pre>{agentResultText(event.invocation)}</pre></> :
 								event.kind === "finished" ? <p>Run finished · {event.turns} model turns / {event.calls} tools · {event.usage.completion_tokens} generated tokens</p> : <p>{event.message}</p>}
-		</li>)}</ol>
-		<details className="pgw-advanced"><summary>Workspace safety & limits</summary><p>Files are temporary. Leaving this view, switching conversation/model/context, or changing accounts cancels pending work and discards this sandbox. Nothing is applied to your original project. Recorded activity retains bounded metadata, not source files, arguments or tool output from these actions.</p><p>Plan permits reads only. Tool settings can allow, ask for, or deny file/document and web actions; server action and sandbox gates still apply. Web agents cannot execute commands. Clarification is not approval. Account documents are read or changed only within the signed-in account. Hosted inference and compaction summaries are metered; 24 model turns, 48 tools and 16,384 generated tokens are technical limits, not a financial spend ceiling. Chat history and sources are not imported automatically. This server must have a qualified model, broker and signed action transport enabled.</p></details>
+			{download && <DocumentDownload document={download} />}
+		</li>; })}</ol>
+		<details className="pgw-advanced"><summary>Workspace safety & limits</summary><p>Files are temporary. Leaving this view, switching conversation/model/context, or changing accounts cancels pending work and discards this sandbox. Nothing is applied to your original project. Recorded activity retains bounded metadata, not source files, arguments or tool output from these actions.</p><p>Plan permits reads only. Tool settings can allow, ask for, or deny file/document and web actions; server action and sandbox gates still apply. Web agents cannot execute commands. Clarification is not approval. Documents are private to the signed-in account. Hosted inference and compaction summaries are metered; 24 model turns, 48 tools and 16,384 generated tokens are technical limits, not a financial spend ceiling. Chat history and sources are not imported automatically. This server must have a qualified model, broker and signed action transport enabled.</p></details>
 	</section>;
 }

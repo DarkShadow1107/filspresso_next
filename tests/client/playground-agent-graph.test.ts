@@ -8,7 +8,7 @@ import { validateAgentRequest } from "../../nestjs-backend/src/desktop/playgroun
 const context = { model: "lfm3_1_7b_q4_k_m", inputContextTokens: 16_384 };
 let sequence = 0;
 const call = (id = "call_1", name = "read_file", args = '{"path":"src/main.py"}'): NativeCall => ({ id, name, arguments: args });
-const write = (id = "call_1") => call(id, "write_file", '{"path":"src/main.py","text":"print(1)"}');
+const write = (id = "call_1") => call(id, "save_document", '{"name":"Report","format":"pdf","content":"Hello"}');
 const reply = (calls: NativeCall[] = [], text = "Done.", output = 4): NativeAgentReply => ({ version: 1,
 	runId: "dsk-" + (++sequence).toString(16).padStart(24, "0"), settlement: "succeeded", text,
 	finish_reason: calls.length ? "tool_calls" : "stop", tool_calls: calls, usage: { prompt_tokens: 20, completion_tokens: output } });

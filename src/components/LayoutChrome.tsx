@@ -1,12 +1,16 @@
 "use client";
 
-import { useEffect, useState, type PropsWithChildren } from "react";
-import { usePathname } from "next/navigation";
+import { Suspense, useEffect, useState, type PropsWithChildren } from "react";
+import { usePathname, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import Navbar from "@/components/Navbar";
 import ScrollToTopButton from "@/components/ScrollToTopButton";
 import { primeAuthState, subscribeAuthState } from "@/lib/authState";
 import { refreshCurrentAccount } from "@/lib/clientAuth";
+
+function HomeNavbar() {
+	return useSearchParams().get("page")?.trim() === "playground" ? null : <Navbar />;
+}
 
 export default function LayoutChrome({ children }: PropsWithChildren) {
 	const pathname = usePathname();
@@ -64,7 +68,7 @@ export default function LayoutChrome({ children }: PropsWithChildren) {
 				background: isFavorites ? "radial-gradient(circle at top right, #151515 0%, #000000 100%)" : "transparent",
 			}}
 		>
-			{!hideNavbar && <Navbar />}
+			{!hideNavbar && (pathname === "/" ? <Suspense fallback={null}><HomeNavbar /></Suspense> : <Navbar />)}
 			<main style={{ flex: 1 }}>{children}</main>
 			<footer className="main-footer">
 				<span>Copyright © 2026 Filspresso. All rights reserved.</span>

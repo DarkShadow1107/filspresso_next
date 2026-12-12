@@ -18,8 +18,8 @@ before(async () => { await import("@langchain/langgraph"); });
 const context = { model: "lfm3_1_7b_q4_k_m", inputContextTokens: 16_384 };
 const sandboxId = "00000000-0000-4000-8000-000000000042";
 const sandbox = { id: sandboxId, location: "hosted-docker", network: "disabled", workspace: "/workspace", ephemeral: true, policyVersion: 2 };
-const write: NativeCall = { id: "write_1", name: "write_file", arguments: '{"path":"main.py","text":"print(1)"}' };
-const command: NativeCall = { id: "run_1", name: "write_file", arguments: '{"path":"result.txt","text":"result"}' };
+const write: NativeCall = { id: "write_1", name: "save_document", arguments: '{"name":"Report","format":"pdf","content":"Notes"}' };
+const command: NativeCall = { id: "run_1", name: "save_document", arguments: '{"name":"Result","format":"xlsx","content":"Result"}' };
 let sequence = 0;
 const response = (calls: NativeCall[] = []): NativeAgentReply => ({ version: 1, runId: "dsk-" + (++sequence).toString(16).padStart(24, "0"), settlement: "succeeded", text: calls.length ? "Proposed." : "Finished.", finish_reason: calls.length ? "tool_calls" : "stop", tool_calls: calls,
 	usage: { prompt_tokens: 100, completion_tokens: 10 }, action_tickets: calls.map(call => ({ tool_call_id: call.id, token: "e30." + "a".repeat(43), expires_at: Math.floor(Date.now() / 1000) + 300 })) });
@@ -248,14 +248,15 @@ test("unauthorized capability check asks for sign-in without discarding conversa
 });
 
 test("tool settings default safely and cannot enable web command execution", () => {
-	const defaults = normalizeToolPermissions({ write_file: "invalid", run_command: "allow", read_file: "deny" });
-	assert.equal(defaults.write_file, "ask");
+	const defaults = normalizeToolPermissions({ save_document: "invalid", run_command: "allow", read_file: "deny" });
+	assert.equal(defaults.save_document, "ask");
+	for (const name of ["write_file", "delete_document"]) assert.equal(permissionForTool(defaults, name), "deny");
 	assert.equal(defaults.read_file, "deny");
 	assert.equal(permissionForTool(defaults, "run_command"), "deny");
 });
 
 test("an explicitly allowed mutation still uses a signed one-shot server action", async () => {
-	const state = setup(); state.workspace.setToolPermissions({ write_file: "allow" });
+	const state = setup(); state.workspace.setToolPermissions({ save_document: "allow" });
 	state.replies.push(response([write]), response()); await state.workspace.check(); await state.workspace.startSandbox();
 	await state.workspace.run(context, "build", "Create a file.");
 	assert.equal(state.workspace.getSnapshot().pendingApproval, null);
@@ -265,7 +266,7 @@ test("an explicitly allowed mutation still uses a signed one-shot server action"
 });
 
 test("denied tools never reach server action preparation or dispatch", async () => {
-	const state = setup(); state.workspace.setToolPermissions({ write_file: "deny" });
+	const state = setup(); state.workspace.setToolPermissions({ save_document: "deny" });
 	state.replies.push(response([write]), response()); await state.workspace.check(); await state.workspace.startSandbox();
 	await state.workspace.run(context, "build", "Create a file.");
 	assert.equal(state.posts.some(post => post.path === "/api/playground/agent/actions" || post.path.endsWith("/execute")), false);
