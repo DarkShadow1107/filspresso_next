@@ -32,7 +32,7 @@ import {
 	type PromptScope,
 } from "@/lib/server/promptLimits";
 import { readUsageBlock, reportUsage } from "@/lib/server/billing/reportUsage";
-import { getOrCreateFingerprint } from "@/lib/fingerprint";
+import { aiServiceHeaders } from "@/lib/server/aiHeaders";
 
 type SharpMetadata = Awaited<ReturnType<ReturnType<typeof sharp>["metadata"]>>;
 
@@ -386,7 +386,7 @@ export async function POST(request: Request) {
 		const requestId = `req_${Date.now()}_${Math.random().toString(36).substring(2, 11)}`;
 
 		let pyBody: BodyInit;
-		let pyHeaders: Record<string, string> = {};
+		const pyHeaders = aiServiceHeaders();
 		let modelType = "tanka_semantic";
 		let isImageRequest = false;
 		let isChemistryRequest = false;
@@ -510,7 +510,7 @@ export async function POST(request: Request) {
 			}
 			selectedTextModelTag = resolveTextModelTag(selectedTextModelKey, effectiveThinking);
 
-			pyHeaders = { "Content-Type": "application/json" };
+			pyHeaders["Content-Type"] = "application/json";
 			const msgList = (body.messages as Array<Record<string, string>>) || [];
 			const lastUserContent =
 				[...msgList].reverse().find((m) => m.role === "user")?.content || msgList[msgList.length - 1]?.content || "";
@@ -606,6 +606,14 @@ export async function POST(request: Request) {
 		}
 
 		if (!res.ok) {
+			// Upstream authentication is between services. A 401 sent to the
+			// browser would incorrectly sign the customer out.
+			if (res.status === 401) {
+				return NextResponse.json(
+					{ error: "AI_UNAVAILABLE", message: "Kafelot is temporarily unavailable. Please try again." },
+					{ status: 502 },
+				);
+			}
 			const text = await res.text();
 			let errorMsg = `Python AI error: ${res.status}`;
 			try {
@@ -652,7 +660,7 @@ export async function POST(request: Request) {
 				inputTokens: usage.inputTokens,
 				outputTokens: usage.outputTokens,
 				requestId,
-				fingerprint: getOrCreateFingerprint(),
+				fingerprint: request.headers.get("x-kafelot-fingerprint"),
 			}).catch(() => null);
 		}
 
@@ -718,12 +726,13 @@ export async function DELETE(request: Request) {
 		const { searchParams } = new URL(request.url);
 		const requestId = searchParams.get("request_id");
 
-		if (!requestId) {
-			return NextResponse.json({ error: "request_id is required" }, { status: 400 });
+		if (!requestId || !/^[a-zA-Z0-9_-]{1,128}$/.test(requestId)) {
+			return NextResponse.json({ error: "Invalid request_id" }, { status: 400 });
 		}
 
 		const res = await fetch(`${PY_HOST}/api/cancel/${requestId}`, {
 			method: "POST",
+			headers: aiServiceHeaders(),
 		});
 		const json = await res.json();
 

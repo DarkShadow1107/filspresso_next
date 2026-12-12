@@ -544,11 +544,9 @@ class TankaModel:
             "temperature": 0.45 if thinking_enabled else 0.65,
             "top_p": 0.9,
             "stream": False,
-            # The chat models may reason by default, and without this one can spend
-            # the whole token budget thinking and return an empty `content`, which the caller
-            # would then discard as an error. `reasoning: off` is the per-request
-            # switch; `chat_template_kwargs.enable_thinking` does not work here
-            # because it leaves the <think> block inline in the content.
+            # LFM 3 defaults to opening a thinking block in its template.
+            # The response parser's reasoning flag alone does not close it.
+            "chat_template_kwargs": {"enable_thinking": thinking_enabled},
             "reasoning": "on" if thinking_enabled else "off",
         }
         base_url = self._resolve_model_base_url(model_name, vision=False)
@@ -583,15 +581,12 @@ class TankaModel:
             raise RuntimeError("llama.cpp returned no choices")
 
         message = choices[0].get("message") or {}
-        content = (message.get("content") or "").strip()
+        content = self._strip_think_block(message.get("content") or "")
         if not content:
-            # Some builds emit the whole answer as reasoning even when asked not to.
-            # Better to surface that than to fail the request outright.
-            content = (message.get("reasoning_content") or "").strip()
-        if not content:
-            raise RuntimeError("llama.cpp returned empty content")
+            # Let the helper fall back when the budget ran out before an answer.
+            raise RuntimeError("llama.cpp returned no final answer")
 
-        return self._strip_think_block(content)
+        return content
 
     async def _llama_generate_vision_text(
         self,
@@ -623,6 +618,7 @@ class TankaModel:
             "top_p": 0.9,
             "stream": False,
             # Image description is a short task; thinking would eat the budget.
+            "chat_template_kwargs": {"enable_thinking": False},
             "reasoning": "off",
         }
         base_url = self._resolve_model_base_url(model_name, vision=True)
@@ -930,7 +926,10 @@ class TankaModel:
 
         system_prompt = (
             "You are Kafelot Coffee Helper. Answer clearly and concisely about coffee, espresso, capsules, "
-            "flavor profiles, intensity, and brewing. Give practical recommendations when useful."
+            "flavor profiles, intensity, and brewing. For capsule recommendations, use the product names "
+            "in the provided context. Do not invent products, prices, or stock levels. "
+            "For a single recommendation, pick from the capsules shown to the shopper when available. "
+            "Give only the name and one short sentence about flavor. Leave numeric details to the product card."
         )
 
         try:

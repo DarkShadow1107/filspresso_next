@@ -9,47 +9,32 @@ import React, {
 	useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
-import Image from "next/image";
 import useCart from "@/hooks/useCart";
 import type { CoffeeProduct } from "@/data/coffee";
 import { useCoffeeCollections } from "@/hooks/useCoffeeCollections";
-import { readSnapshot } from "@/lib/clientSnapshotCache";
 import { useNotifications } from "@/components/NotificationsProvider";
 import AddCapsulesPopup from "@/components/AddCapsulesPopup";
 import { smartSearchMolecule, isMoleculeQuery, extractMoleculeQuery } from "@/lib/moleculeSearch";
 import { buildPageHref } from "@/lib/pages";
-import { createObjectUrls, revokeObjectUrls } from "@/lib/objectUrls";
+import { getOrCreateFingerprint, newFingerprint } from "@/lib/fingerprint";
 import { detectModelUsageKey, MODEL_USAGE_LABEL_BY_KEY, type ModelUsageKey } from "@/lib/kafelotModelUsage";
 import { AiBalanceExhausted, readBalanceGate, type BalanceGate } from "@/components/ai/AiBalanceExhausted";
 import { clearAccountSession, readAccountSession } from "@/lib/accountSession";
 import KafelotStats from "./kafelot/KafelotStats";
 import KafelotUsage from "./kafelot/KafelotUsage";
+import { BrandLiquidIcon, XIcon } from "@/icons";
+import KafelotWindow, { type KafelotView } from "./kafelot/KafelotWindow";
+import KafelotHistory from "./kafelot/KafelotHistory";
+import { useChatHistory } from "./kafelot/useChatHistory";
+import KafelotComposer from "./kafelot/KafelotComposer";
+import KafelotTranscript from "./kafelot/KafelotTranscript";
+import { CapsuleFinder, catalogueIndex } from "./kafelot/CapsuleFinder";
+import type { Message, ChatHistory, MoleculeMessageView } from "./kafelot/types";
 import {
-	LockIcon,
-	TrashIcon,
-	ChartBarIcon,
-	ClockIcon,
-	HistoryCircleIcon,
-	SparklesIcon,
-	MessageCircleIcon,
-	MagnifierIcon,
-	BulbSvg,
-	RocketIcon,
-	FileDescriptionIcon,
-	RefreshIcon,
-	ArrowNarrowDownIcon,
-	ShoppingCartIcon,
-	CoffeeIcon,
-	BrandGrokIcon,
-	BrandAnthropicIcon,
-	BrandGeminiIcon,
-	BrandQwenIcon,
-	BrandLiquidIcon,
-	XIcon,
-	CameraIcon,
-	SendHorizontalIcon,
-	PenIcon,
-} from "@/icons";
+	normalizeImageMime, extractFileExtension, isDirectPngOrJpegType, convertVisionUploadToJpegPreview,
+	combinePromptImagesAsJpeg, validateVisionUploadCandidate,
+} from "./kafelot/vision";
+import "@/styles/kafelot.css";
 import {
 	MODEL_LABEL_BY_KEY,
 	allowedAudioModelsForTier,
@@ -64,110 +49,14 @@ import {
 	type VisionModelKey,
 } from "@/lib/modelAccess";
 import { useModelLoadStatus } from "@/hooks/useModelLoadStatus";
-import { useHydrated } from "@/hooks/useHydrated";
 import {
-	ALLOWED_VISION_UPLOAD_EXTENSIONS,
-	ALLOWED_VISION_UPLOAD_MIME_TYPES,
-	DIRECT_UPLOAD_EXTENSIONS,
-	DIRECT_UPLOAD_MIME_TYPES,
 	VISION_MIN_SHORT_EDGE_PX,
 	coffeeHelperImageLimitForTier,
 	tierCanAutoConvertVisionImage,
 	tierCanEditPrompt,
 	tierCanUseMoleculeHelper,
 } from "@/lib/entitlements";
-
-// Set views of the shared lists, for the hot-path membership checks below.
-const ALLOWED_VISION_UPLOAD_EXTENSIONS_SET = new Set(ALLOWED_VISION_UPLOAD_EXTENSIONS);
-const ALLOWED_VISION_UPLOAD_MIME_TYPES_SET = new Set(ALLOWED_VISION_UPLOAD_MIME_TYPES);
-const DIRECT_UPLOAD_MIME_TYPES_SET = new Set(DIRECT_UPLOAD_MIME_TYPES);
-const DIRECT_UPLOAD_EXTENSIONS_SET = new Set(DIRECT_UPLOAD_EXTENSIONS);
 import ModelLoadingBar from "./playground/ModelLoadingBar";
-
-// Parse **bold** and *italic* markdown in chat messages
-function formatMarkdown(text: string): React.ReactNode[] {
-	const parts: React.ReactNode[] = [];
-	// Match **bold** or *italic* patterns
-	const regex = /\*\*(.+?)\*\*|\*([^*]+?)\*/g;
-	let lastIndex = 0;
-	let match: RegExpExecArray | null;
-	while ((match = regex.exec(text)) !== null) {
-		if (match.index > lastIndex) {
-			parts.push(text.slice(lastIndex, match.index));
-		}
-		if (match[1] !== undefined) {
-			parts.push(<em key={match.index}>{match[1]}</em>);
-		} else if (match[2] !== undefined) {
-			parts.push(<em key={match.index}>{match[2]}</em>);
-		}
-		lastIndex = match.index + match[0].length;
-	}
-	if (lastIndex < text.length) {
-		parts.push(text.slice(lastIndex));
-	}
-	return parts;
-}
-
-// Memoize product flattening for performance
-function useAllProducts(): CoffeeProduct[] {
-	const { collections } = useCoffeeCollections();
-	return collections?.flatMap((c) => c.groups.flatMap((g) => g.products)) ?? [];
-}
-
-// Stock data type
-type StockData = Record<string, { price: number; stock: number; stockStatus?: "in_stock" | "low_stock" | "out_of_stock" }>;
-
-type CapsuleVariant = "original" | "vertuo";
-
-const buildVariantStockKey = (productId: string, variant: CapsuleVariant) => `${productId}::${variant}`;
-
-const detectVariantFromImageOrId = (image?: string | null, productId?: string | null): CapsuleVariant => {
-	const img = (image || "").toLowerCase();
-	const pid = (productId || "").toLowerCase();
-	if (img.includes("/vertuo/") || /-(vertuo|vl)$/.test(pid)) return "vertuo";
-	return "original";
-};
-
-const getVariantStock = (stockData: StockData, productId: string, image?: string | null, forcedVariant?: CapsuleVariant) => {
-	const variant = forcedVariant || detectVariantFromImageOrId(image, productId);
-	const baseId = productId.replace(/-(original|vertuo|vl)$/i, "");
-	return (
-		stockData[buildVariantStockKey(productId, variant)] ||
-		stockData[buildVariantStockKey(baseId, variant)] ||
-		stockData[buildVariantStockKey(`${baseId}-${variant === "vertuo" ? "vertuo" : "original"}`, variant)] ||
-		stockData[buildVariantStockKey(`${baseId}-vl`, variant)]
-	);
-};
-
-type MoleculeMessageView = {
-	chembl_id?: string;
-	name?: string;
-	smiles?: string;
-	molecular_formula?: string;
-	molecular_weight?: number;
-	svg?: string;
-	sdf?: string;
-	[key: string]: unknown;
-};
-
-type Message = {
-	id?: string;
-	role: "user" | "assistant";
-	content: string;
-	products?: CoffeeProduct[];
-	image?: string;
-	images?: string[];
-	modelUsed?: string;
-	molecule?: MoleculeMessageView;
-};
-
-/** Stable keys for legacy saved messages that predate message ids. */
-const legacyMessageIds = new WeakMap<Message, string>();
-
-type StylizedModelInfo = {
-	label: string;
-	accent: "lfm" | "minilm" | "clip";
-};
 
 function isHighDemandUnavailableModel(rawModel?: string): boolean {
 	const normalized = String(rawModel || "")
@@ -176,56 +65,6 @@ function isHighDemandUnavailableModel(rawModel?: string): boolean {
 	if (!normalized) return false;
 	return normalized.includes("unavailable") && normalized.includes("high-demand");
 }
-
-function getStylizedModelInfo(rawModel?: string): StylizedModelInfo {
-	const source = String(rawModel || "").trim();
-	const normalized = source.toLowerCase();
-
-	// --- Current lineup: LFM 3 labels, i.e. MODEL_LABEL_BY_KEY values ---
-	// Handled first and derived from the model's own label so the size survives
-	// ("LFM 3 1.7B" stays "LFM 3 1.7B"). Only the availability marker is
-	// appended.
-	const suffix = normalized.includes("unavailable")
-		? " (Unavailable)"
-		: normalized.includes("locked") || normalized.includes("unauthorized")
-			? " (Locked)"
-			: "";
-	if (normalized.includes("lfm")) {
-		const base = source
-			.replace(/\s*\(?\s*(unavailable|locked|unauthorized)\s*\)?\s*$/i, "")
-			.trim();
-		const accent = normalized.includes(" vl") || normalized.includes("vision") ? "clip" : "lfm";
-		return { label: `${base || "LFM 3"}${suffix}`, accent };
-	}
-	if (normalized.includes("minilm")) {
-		return {
-			label: normalized.includes("fallback") ? "MiniLM V2 (Fallback)" : "MiniLM V2",
-			accent: "minilm",
-		};
-	}
-	// Vision before the legacy text names, since "Qwen 3 Vision" contains "qwen 3".
-	if (normalized.includes("vision") || normalized.includes("clip")) {
-		return { label: `LFM 3 VL${suffix}`, accent: "clip" };
-	}
-
-	// --- Legacy names, retained so conversations saved before the LFM swap still
-	// render a sensible label instead of falling through to "Kafelot". ---
-	if (normalized.includes("thinking")) {
-		return { label: `Qwen 3 Thinking${suffix}`, accent: "lfm" };
-	}
-	if (normalized.includes("qwen")) {
-		return { label: `Qwen 3${suffix}`, accent: "lfm" };
-	}
-	if (normalized.includes("gemma")) {
-		return { label: `Gemma 3${suffix}`, accent: "lfm" };
-	}
-	if (normalized.includes("llama.cpp")) {
-		return { label: `llama.cpp${suffix}`, accent: "lfm" };
-	}
-
-	return { label: "Kafelot", accent: "minilm" };
-}
-
 
 /**
  * Auth state, derived from the profile in localStorage.
@@ -236,8 +75,7 @@ function getStylizedModelInfo(rawModel?: string): StylizedModelInfo {
  * `session-update`, which `writeAccountSession` and `clearAccountSession` already
  * do. Logging out is then just `clearAccountSession()`.
  *
- * The snapshot is a boolean, not the profile object: `readAccountSession` parses
- * fresh each call, and returning a new object every time would loop.
+ * A stable identifier scopes drafts, pending requests and history to one account.
  */
 const subscribeAuthProfile = (onChange: () => void) => {
 	window.addEventListener("session-update", onChange);
@@ -247,23 +85,19 @@ const subscribeAuthProfile = (onChange: () => void) => {
 		window.removeEventListener("storage", onChange);
 	};
 };
-const readAuthProfileSnapshot = () => readAccountSession() !== null;
-// The server has no localStorage, so it must render the signed-out state.
-const readAuthProfileServerSnapshot = () => false;
-
-type ChatHistory = {
-	id: string;
-	timestamp: number;
-	messages: Message[];
-	preview: string;
-	model: TextModelKey;
-	category: "coffee" | "chemistry" | "general";
+const readAuthProfileSnapshot = () => {
+	const profile = readAccountSession();
+	return profile ? profile.email || profile.username || "signed-in" : null;
 };
+const readAuthProfileServerSnapshot = () => null;
 
 type HelperMode = "coffee_helper" | "molecule_helper";
 type HelperConversationSnapshot = {
 	chatId: string | null;
 	messages: Message[];
+	draft?: string;
+	files?: File[];
+	editing?: number | null;
 };
 
 type ModelAllowance = {
@@ -295,230 +129,6 @@ type PromptScopeStats = {
 type UserSubscriptionTier = "none" | "free" | "basic" | "plus" | "pro" | "max" | "ultimate";
 
 const KNOWN_SUBSCRIPTION_TIERS = new Set<UserSubscriptionTier>(["none", "free", "basic", "plus", "pro", "max", "ultimate"]);
-
-/**
- * Model entitlements come from `@/lib/modelAccess` (`allowedTextModelsForTier` /
- * `allowedVisionModelsForTier`), not from a table local to this component.
- *
- * A local copy is exactly what drifted before: the plans page advertised the
- * deleted Gemma 3 and promised vision on Basic while this file carried its own
- * Qwen-era tier map. Deriving both from one table is the fix.
- */
-
-
-function normalizeImageMime(value: unknown): string {
-	const normalized = String(value || "")
-		.trim()
-		.toLowerCase();
-	if (normalized === "image/jpg") return "image/jpeg";
-	return normalized;
-}
-
-function extractFileExtension(name: string): string {
-	const match = /\.([a-z0-9]+)$/i.exec(name || "");
-	return match ? match[1].toLowerCase() : "";
-}
-
-function isAllowedVisionUploadType(mime: string, extension: string): boolean {
-	if (extension) return ALLOWED_VISION_UPLOAD_EXTENSIONS_SET.has(extension);
-	if (mime && ALLOWED_VISION_UPLOAD_MIME_TYPES_SET.has(mime)) return true;
-	return false;
-}
-
-function isDirectPngOrJpegType(mime: string, extension: string): boolean {
-	if (mime && DIRECT_UPLOAD_MIME_TYPES_SET.has(mime)) return true;
-	if (extension && DIRECT_UPLOAD_EXTENSIONS_SET.has(extension)) return true;
-	return false;
-}
-
-function readImageDimensions(file: File): Promise<{ width: number; height: number }> {
-	return new Promise((resolve, reject) => {
-		const objectUrl = URL.createObjectURL(file);
-		const probe = document.createElement("img");
-
-		probe.onload = () => {
-			const width = probe.naturalWidth || probe.width;
-			const height = probe.naturalHeight || probe.height;
-			URL.revokeObjectURL(objectUrl);
-			resolve({ width, height });
-		};
-
-		probe.onerror = () => {
-			URL.revokeObjectURL(objectUrl);
-			reject(new Error("IMAGE_DECODE_FAILED"));
-		};
-
-		probe.src = objectUrl;
-	});
-}
-
-async function convertVisionUploadToJpegPreview(file: File, minDimensionPx: number): Promise<File> {
-	const objectUrl = URL.createObjectURL(file);
-	try {
-		const imageElement = await new Promise<HTMLImageElement>((resolve, reject) => {
-			const probe = document.createElement("img");
-			probe.onload = () => resolve(probe);
-			probe.onerror = () => reject(new Error("IMAGE_DECODE_FAILED"));
-			probe.src = objectUrl;
-		});
-
-		const width = imageElement.naturalWidth || imageElement.width;
-		const height = imageElement.naturalHeight || imageElement.height;
-		if (!width || !height) {
-			throw new Error("IMAGE_DECODE_FAILED");
-		}
-
-		const scale = Math.max(1, minDimensionPx / width, minDimensionPx / height);
-		const targetWidth = Math.max(minDimensionPx, Math.ceil(width * scale));
-		const targetHeight = Math.max(minDimensionPx, Math.ceil(height * scale));
-
-		const canvas = document.createElement("canvas");
-		canvas.width = targetWidth;
-		canvas.height = targetHeight;
-		const context = canvas.getContext("2d");
-		if (!context) {
-			throw new Error("CANVAS_CONTEXT_UNAVAILABLE");
-		}
-
-		context.fillStyle = "#ffffff";
-		context.fillRect(0, 0, targetWidth, targetHeight);
-		context.drawImage(imageElement, 0, 0, targetWidth, targetHeight);
-
-		const jpegBlob = await new Promise<Blob | null>((resolve) => {
-			canvas.toBlob(resolve, "image/jpeg", 0.9);
-		});
-		if (!jpegBlob) {
-			throw new Error("JPEG_PREVIEW_CONVERSION_FAILED");
-		}
-
-		const baseName = file.name.replace(/\.[^.]+$/, "").trim() || "upload";
-		return new File([jpegBlob], `${baseName}.jpg`, { type: "image/jpeg" });
-	} finally {
-		URL.revokeObjectURL(objectUrl);
-	}
-}
-
-async function combinePromptImagesAsJpeg(files: File[]): Promise<File> {
-	if (files.length === 1) {
-		return files[0];
-	}
-
-	const loadedImages = await Promise.all(
-		files.map(async (file) => {
-			const objectUrl = URL.createObjectURL(file);
-			try {
-				const imageElement = await new Promise<HTMLImageElement>((resolve, reject) => {
-					const probe = document.createElement("img");
-					probe.onload = () => resolve(probe);
-					probe.onerror = () => reject(new Error("IMAGE_DECODE_FAILED"));
-					probe.src = objectUrl;
-				});
-
-				const width = imageElement.naturalWidth || imageElement.width;
-				const height = imageElement.naturalHeight || imageElement.height;
-				if (!width || !height) {
-					throw new Error("IMAGE_DECODE_FAILED");
-				}
-
-				return { imageElement, width, height, cleanup: () => URL.revokeObjectURL(objectUrl) };
-			} catch (error) {
-				URL.revokeObjectURL(objectUrl);
-				throw error;
-			}
-		}),
-	);
-
-	try {
-		const maxWidth = 1024;
-		const gap = 12;
-		const scaledEntries = loadedImages.map((entry) => {
-			const scale = Math.min(1, maxWidth / entry.width);
-			return {
-				...entry,
-				targetWidth: Math.max(1, Math.round(entry.width * scale)),
-				targetHeight: Math.max(1, Math.round(entry.height * scale)),
-			};
-		});
-
-		const canvas = document.createElement("canvas");
-		canvas.width = Math.max(...scaledEntries.map((entry) => entry.targetWidth));
-		canvas.height =
-			scaledEntries.reduce((sum, entry) => sum + entry.targetHeight, 0) + Math.max(0, scaledEntries.length - 1) * gap;
-
-		const context = canvas.getContext("2d");
-		if (!context) {
-			throw new Error("CANVAS_CONTEXT_UNAVAILABLE");
-		}
-
-		context.fillStyle = "#ffffff";
-		context.fillRect(0, 0, canvas.width, canvas.height);
-
-		let offsetY = 0;
-		for (const entry of scaledEntries) {
-			const offsetX = Math.floor((canvas.width - entry.targetWidth) / 2);
-			context.drawImage(entry.imageElement, offsetX, offsetY, entry.targetWidth, entry.targetHeight);
-			offsetY += entry.targetHeight + gap;
-		}
-
-		const jpegBlob = await new Promise<Blob | null>((resolve) => {
-			canvas.toBlob(resolve, "image/jpeg", 0.9);
-		});
-		if (!jpegBlob) {
-			throw new Error("IMAGE_COLLAGE_FAILED");
-		}
-
-		return new File([jpegBlob], `coffee-helper-multi-${Date.now()}.jpg`, { type: "image/jpeg" });
-	} finally {
-		for (const entry of loadedImages) {
-			entry.cleanup();
-		}
-	}
-}
-
-async function validateVisionUploadCandidate(
-	file: File,
-	tier: UserSubscriptionTier,
-): Promise<{ ok: true } | { ok: false; message: string }> {
-	const mime = normalizeImageMime(file.type);
-	const extension = extractFileExtension(file.name);
-
-	if (!isAllowedVisionUploadType(mime, extension)) {
-		return {
-			ok: false,
-			message: "Unsupported file type. Allowed: WEBP, PNG, AVIF, TIFF, SVG, JPG, JPEG, HEIC.",
-		};
-	}
-
-	const autoConvertAllowed = tierCanAutoConvertVisionImage(tier);
-	if (!autoConvertAllowed && !isDirectPngOrJpegType(mime, extension)) {
-		return {
-			ok: false,
-			message:
-				"BASIC and PLUS allow PNG/JPG only. PRO, MAX, and ULTIMATE include auto-convert to JPG for additional image formats.",
-		};
-	}
-
-	if (!autoConvertAllowed) {
-		let dimensions: { width: number; height: number };
-		try {
-			dimensions = await readImageDimensions(file);
-		} catch {
-			return {
-				ok: false,
-				message: "Could not read this image. Please upload a valid PNG or JPG file.",
-			};
-		}
-
-		if (dimensions.width < VISION_MIN_SHORT_EDGE_PX || dimensions.height < VISION_MIN_SHORT_EDGE_PX) {
-			return {
-				ok: false,
-				message: `Image is too small. Minimum supported size is ${VISION_MIN_SHORT_EDGE_PX}x${VISION_MIN_SHORT_EDGE_PX}px.`,
-			};
-		}
-	}
-
-	return { ok: true };
-}
 
 const GENERAL_PROMPT_LIMIT_BY_TIER: Record<UserSubscriptionTier, number> = {
 	none: 15,
@@ -597,56 +207,31 @@ function shouldEnableThinkingForPrompt(prompt: string, hasThinkingAccess: boolea
 	return toggleEnabled;
 }
 
-const POPULAR_PRODUCTS_CACHE_KEY = "filspresso_popular_products_cache";
-const POPULAR_PRODUCTS_CACHE_TTL_MS = 10 * 60 * 1000;
 const MAX_HISTORY = 50; // Increased history limit
-let lastSavedHistoryPayload = "";
-
-async function saveChatHistory(history: ChatHistory[]) {
-	if (typeof window === "undefined") return;
-	const payload = JSON.stringify({ history });
-	if (payload === lastSavedHistoryPayload) return;
-	try {
-		// Save to server only
-		const response = await fetch("/api/chat/save", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: payload,
-		});
-		if (!response.ok) {
-			throw new Error(`Failed to save chat history: ${response.status}`);
-		}
-		lastSavedHistoryPayload = payload;
-	} catch (e) {
-		console.error("Failed to save chat history", e);
-	}
-}
 
 export default React.memo(function CoffeeRecommender() {
-	const allProducts = useAllProducts();
-	const allProductsById = useMemo(() => new Map(allProducts.map((product) => [product.id, product])), [allProducts]);
-	// `useEffect(() => setMounted(true), [])` performed a synchronous setState during
-	// the commit phase, which React flags as a cascading-render risk. `useHydrated`
-	// gets the same "false on the server, true on the client" signal from
-	// useSyncExternalStore, with no state update at all.
-	const mounted = useHydrated();
+	const account = useSyncExternalStore(subscribeAuthProfile, readAuthProfileSnapshot, readAuthProfileServerSnapshot);
+	return <KafelotSession key={account} isLoggedIn={account !== null} />;
+});
+
+function KafelotSession({ isLoggedIn }: { isLoggedIn: boolean }) {
+	const { collections, stockData } = useCoffeeCollections();
+	const allProducts = useMemo(() => collections.flatMap((c) => c.groups.flatMap((g) => g.products)), [collections]);
 	const [open, setOpen] = useState(false);
-	const [step, setStep] = useState<"greeting" | "prefs" | "results" | "chat" | "history" | "stats">("greeting");
-	const [selected, setSelected] = useState<string[]>([]);
-	const [query, setQuery] = useState("");
-	const [results, setResults] = useState<CoffeeProduct[]>([]);
-	const [smartText, setSmartText] = useState("");
-	const [intensity, setIntensity] = useState<number>(7);
-	const [intensityEnabled, setIntensityEnabled] = useState(false);
-	const [flavorGroups, setFlavorGroups] = useState<string[]>([]);
-	const [collectionFilter, setCollectionFilter] = useState<"all" | "original" | "vertuo">("all");
+	const [step, setStep] = useState<KafelotView>("chat");
 	const [popupOpen, setPopupOpen] = useState(false);
 	const [selectedProduct, setSelectedProduct] = useState<CoffeeProduct | null>(null);
 	const [balanceGate, setBalanceGate] = useState<BalanceGate | null>(null);
 	const [chatMessages, setChatMessages] = useState<Message[]>([]);
+	const catalogue = useMemo(() => catalogueIndex(allProducts, stockData), [allProducts, stockData]);
+	const visibleMessages = useMemo(() => chatMessages.map((message) => {
+		if (!message.products?.length) return message;
+		const products = message.products.filter((item) => item?.id).map((item) => catalogue.lookup(item) ?? item);
+		return { ...message, products };
+	}), [chatMessages, catalogue]);
 	const [chatInput, setChatInput] = useState("");
 	const [currentChatId, setCurrentChatId] = useState<string | null>(null);
-	const [chatHistory, setChatHistory] = useState<ChatHistory[]>([]);
+	const { history: chatHistory, save: saveChatHistory, state: historyState, retry: retryHistory } = useChatHistory(isLoggedIn);
 	const helperConversationsRef = useRef<Record<HelperMode, HelperConversationSnapshot>>({
 		coffee_helper: { chatId: null, messages: [] },
 		molecule_helper: { chatId: null, messages: [] },
@@ -665,48 +250,20 @@ export default React.memo(function CoffeeRecommender() {
 	});
 	const [visualizationMode, setVisualizationMode] = useState<"text" | "2d" | "3d" | "both">("both");
 	const [mediaLightbox, setMediaLightbox] = useState<{ type: "image" | "html"; src: string; title?: string } | null>(null);
-	const [smarterAIAvailable, setSmarterAIAvailable] = useState(false);
-	// Derived from the stored profile rather than mirrored into state.
-	const isLoggedIn = useSyncExternalStore(
-		subscribeAuthProfile,
-		readAuthProfileSnapshot,
-		readAuthProfileServerSnapshot,
-	);
+	const [smarterAIAvailable, setSmarterAIAvailable] = useState<boolean | null>(null);
 	const [userSubscription, setUserSubscription] = useState<UserSubscriptionTier>("free");
-	const [isTyping, setIsTyping] = useState(false);
+	const [sendingModel, setSendingModel] = useState<TextModelKey | VisionModelKey | null>(null);
+	const isTyping = sendingModel !== null;
 	const abortControllerRef = useRef<AbortController | null>(null);
 	const currentRequestIdRef = useRef<string | null>(null);
 	const requestSequenceRef = useRef(0);
-	const messageKey = (message: Message) => {
-		if (message.id) return message.id;
-		const cached = legacyMessageIds.get(message);
-		if (cached) return cached;
-		const id = crypto.randomUUID();
-		legacyMessageIds.set(message, id);
-		return id;
-	};
-	const submitCooldownRef = useRef<number>(0);
+	const draftSequenceRef = useRef(0);
 	const moleculeVizCacheRef = useRef<Record<string, { molecule: Record<string, unknown>; svg?: string; sdf?: string }>>({});
 	const [chatImages, setChatImages] = useState<File[]>([]);
-	const chatImagePreviews = useMemo(() => createObjectUrls(chatImages), [chatImages]);
-	useEffect(() => () => revokeObjectUrls(chatImagePreviews), [chatImagePreviews]);
-	useEffect(() => {
-		const el = chatMessagesRef.current;
-		if (!el) return;
-		const last = chatMessages[chatMessages.length - 1];
-		const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 160;
-		if (nearBottom || last?.role === "user" || isTyping) el.scrollTop = el.scrollHeight;
-	}, [chatMessages, isTyping]);
-
-	// Prompt limit tracking
-	const [promptsRemaining, setPromptsRemaining] = useState<number | null>(null);
-	const [promptsLimit, setPromptsLimit] = useState<number | null>(null);
-	// What the user actually has left, in money. The prompt counters above are retained
-	// only as a usage figure now that the quota is gone.
+	// Monetary balances are separate from prompt activity shown in stats.
 	const [allowanceRemaining, setAllowanceRemaining] = useState<number | null>(null);
 	const [allowanceResetAt, setAllowanceResetAt] = useState<string | null>(null);
 	const [walletBalance, setWalletBalance] = useState<number | null>(null);
-	const [promptResetDate, setPromptResetDate] = useState<string | null>(null);
 	const [promptUsageByScope, setPromptUsageByScope] = useState<Record<PromptScope, PromptScopeState>>({
 		general: {
 			promptsRemaining: null,
@@ -724,31 +281,13 @@ export default React.memo(function CoffeeRecommender() {
 	// the server is still authoritative and will reject the send.
 	const [modelAllowances, setModelAllowances] = useState<Record<string, ModelAllowance> | null>(null);
 	const fingerprintRef = useRef<string>("");
-	const fileInputRef = useRef<HTMLInputElement>(null);
 	const textareaRef = useRef<HTMLTextAreaElement>(null);
-	const recommenderRef = useRef<HTMLDivElement>(null);
-	const chatMessagesRef = useRef<HTMLDivElement>(null);
 	const editingMessageIdxRef = useRef<number | null>(null);
-	const lastSavedConversationSignatureRef = useRef<string>("");
 	const [editingMessageIdx, setEditingMessageIdx] = useState<number | null>(null);
 	const { addItem } = useCart({ passive: true });
 	const { notify } = useNotifications();
 
-	// Stock data for products
-	const [stockData, setStockData] = useState<StockData>({});
-
-	const allNotes = useMemo(() => {
-		const set = new Set<string>();
-		allProducts.forEach((p) => p.notes?.forEach((n) => set.add(n)));
-		return Array.from(set).sort();
-	}, [allProducts]);
 	const activeHelperMode: HelperMode = chemistryMode ? "molecule_helper" : "coffee_helper";
-	const activePromptScope: PromptScope = chemistryMode ? "molecule_helper" : "general";
-	const activePromptScopeRef = useRef<PromptScope>(activePromptScope);
-
-	useEffect(() => {
-		activePromptScopeRef.current = activePromptScope;
-	}, [activePromptScope]);
 
 	const updatePromptScopeState = useCallback(
 		(scope: PromptScope, counters: { promptsRemaining: number; promptsLimit: number }, resetDate?: string | null) => {
@@ -878,8 +417,7 @@ export default React.memo(function CoffeeRecommender() {
 	// Which model the next message will actually be metered against. An image
 	// request is served by the vision model, so that is the allowance that matters --
 	// charging the text model's would report the wrong numbers.
-	const nextMeteredModelKey: string =
-		chatImages.length > 0 && selectedVisionModel ? selectedVisionModel : selectedModel;
+	const nextMeteredModelKey = chatImages.length > 0 ? selectedVisionModel : selectedModel;
 	const nextModelAllowance = modelAllowances?.[nextMeteredModelKey] ?? null;
 	/**
 	 * Only "entitled but spent" blocks the send. `notEntitled` is already handled by
@@ -891,7 +429,9 @@ export default React.memo(function CoffeeRecommender() {
 	// Only one chat model is resident at a time, so switching model means a swap.
 	// Track it so the composer can show determinate progress for every model, not
 	// just the Playground.
-	const modelLoad = useModelLoadStatus(selectedModel);
+	// Clearing the draft on send must not switch an in-flight image back to text.
+	const activeModel = sendingModel ?? nextMeteredModelKey;
+	const modelLoad = useModelLoadStatus(open || isTyping ? activeModel : null);
 	// Stable binding for the send path's dependency list; `modelLoad` itself is a new
 	// object on every render.
 	const { waitUntilLoaded } = modelLoad;
@@ -908,14 +448,14 @@ export default React.memo(function CoffeeRecommender() {
 	);
 	const supportsMultiImagePrompt = maxImagesPerPrompt > 1;
 	const visionUploadPolicyHint = useMemo(() => {
-		if (!hasVisionAccess) return "Vision upload is locked on Free tier.";
+		if (!hasVisionAccess) return "Image uploads are available from Plus.";
 		if (hasVisionAutoConvert) {
 			const multiImageHint = supportsMultiImagePrompt
 				? ` Coffee Helper supports up to ${maxImagesPerPrompt} images per prompt on ${userSubscription.toUpperCase()}.`
 				: "";
 			return `Allowed: WEBP, PNG, AVIF, TIFF, SVG, JPG, JPEG, HEIC. PRO, MAX, and ULTIMATE auto-convert non-PNG/JPG uploads to JPG and upscale small images to at least ${VISION_MIN_SHORT_EDGE_PX}px.${multiImageHint}`;
 		}
-		return `BASIC and PLUS accept PNG/JPG only, minimum ${VISION_MIN_SHORT_EDGE_PX}x${VISION_MIN_SHORT_EDGE_PX}px.`;
+		return `PNG or JPG, at least ${VISION_MIN_SHORT_EDGE_PX} × ${VISION_MIN_SHORT_EDGE_PX} px.`;
 	}, [hasVisionAccess, hasVisionAutoConvert, maxImagesPerPrompt, supportsMultiImagePrompt, userSubscription]);
 	// Derived: a plan without Thinking entitlement can never have it on, whatever is
 	// stored. Reading through this (instead of resetting the stored value in an
@@ -927,21 +467,9 @@ export default React.memo(function CoffeeRecommender() {
 
 	const subscriptionTierLabel = useMemo(() => {
 		if (!isLoggedIn) return "Guest";
-		if (userSubscription === "none") return "None";
+		if (userSubscription === "none") return "Free";
 		return userSubscription.charAt(0).toUpperCase() + userSubscription.slice(1);
 	}, [isLoggedIn, userSubscription]);
-
-	// ── Fingerprint (anonymous identity for prompt tracking) ──────────────────
-	// Stored in localStorage so it persists across sessions without login.
-	function getOrCreateFingerprint(): string {
-		if (typeof window === "undefined") return "";
-		let fp = localStorage.getItem("kafelot_fp");
-		if (!fp) {
-			fp = crypto.randomUUID ? crypto.randomUUID() : `fp-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-			localStorage.setItem("kafelot_fp", fp);
-		}
-		return fp;
-	}
 
 	// No token argument: the session lives in an httpOnly cookie, so a same-origin
 	// fetch is authenticated automatically and there is nothing to read in JS.
@@ -973,7 +501,7 @@ export default React.memo(function CoffeeRecommender() {
 		}
 	}
 
-	async function fetchPromptStatus(scope: PromptScope = "general", updateDisplay = true) {
+	const fetchPromptStatus = useCallback(async (scope: PromptScope = "general") => {
 		try {
 			const API_BASE = typeof window === "undefined" ? process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000" : "";
 			const normalizedScope: PromptScope = scope === "molecule_helper" ? "molecule_helper" : "general";
@@ -1035,11 +563,6 @@ export default React.memo(function CoffeeRecommender() {
 					}
 					setModelAllowances(next);
 				}
-				if (updateDisplay && normalizedScope === activePromptScopeRef.current) {
-					setPromptsRemaining(normalizedCounters.promptsRemaining);
-					setPromptsLimit(normalizedCounters.promptsLimit);
-					setPromptResetDate(data.reset_date ?? null);
-				}
 				if (callerAuthenticated && typeof data.tier === "string") {
 					const backendTier = normalizeUserSubscriptionTier(data.tier, userSubscription);
 					if (backendTier !== "none") {
@@ -1050,53 +573,11 @@ export default React.memo(function CoffeeRecommender() {
 		} catch {
 			// Silently ignore – limits won't block usage on infra failure
 		}
-	}
+	}, [isLoggedIn, userSubscription, updatePromptScopeState]);
 
-	// Fetch stock data for coffee products. The portal itself is gated on
-	// `useHydrated()` above rather than on a mount flag set here.
+	// Resolve the signed-in account's subscription.
 	useEffect(() => {
-		// Fetch stock data for coffee products
-		const fetchStockData = async () => {
-			try {
-				const API_BASE = typeof window === "undefined" ? process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000" : "";
-				const res = await fetch(`${API_BASE}/api/products/coffee`);
-				if (res.ok) {
-					const data = await res.json();
-					const stockMap: StockData = {};
-					data.products?.forEach(
-						(p: {
-							productId?: string;
-							product_id?: string;
-							productType?: string;
-							price: number;
-							stock: number;
-							stockStatus?: string;
-						}) => {
-							const pid = p.productId || p.product_id;
-							if (!pid) return;
-							const entry = {
-								price: p.price,
-								stock: p.stock,
-								stockStatus: p.stockStatus as StockData[string]["stockStatus"],
-							};
-							const variant: CapsuleVariant = p.productType === "vertuo" ? "vertuo" : "original";
-							const base = pid.replace(/-(original|vertuo|vl)$/i, "");
-							stockMap[buildVariantStockKey(pid, variant)] = entry;
-							if (base !== pid) {
-								stockMap[buildVariantStockKey(base, variant)] = entry;
-							}
-						},
-					);
-					setStockData(stockMap);
-				}
-			} catch {
-				if (process.env.NODE_ENV !== "production") {
-					console.warn("Coffee stock unavailable; recommender is using local product data.");
-				}
-			}
-		};
-		fetchStockData();
-
+		if (!isLoggedIn) return;
 		// Load user session and subscription from sessionStorage
 		if (typeof window !== "undefined") {
 			try {
@@ -1113,7 +594,6 @@ export default React.memo(function CoffeeRecommender() {
 							clearAccountSession();
 							setUserSubscription("none");
 							setSelectedModelIntent(TEXT_MODEL_1_7B);
-							fetchPromptStatus("general");
 						};
 
 						// Primary: Fetch subscription tier from subscriptions API (database)
@@ -1183,69 +663,19 @@ export default React.memo(function CoffeeRecommender() {
 			} catch {
 				// ignore errors
 			}
-			// Load chat history only if logged in
-			const accountSessionForHistory = readAccountSession();
-			if (accountSessionForHistory) {
-				// Load from server
-				fetch("/api/chat/save", { cache: "no-store" })
-					.then((res) => res.json())
-					.then((data) => {
-						if (data.history && Array.isArray(data.history)) {
-							setChatHistory(data.history);
-							lastSavedHistoryPayload = JSON.stringify({ history: data.history });
-						}
-					})
-					.catch(() => {
-						// ignore
-					});
-			}
 		}
-	}, []);
+	}, [isLoggedIn]);
 
-	useEffect(() => {
-		if (typeof window === "undefined") return;
-		const scope: PromptScope = chemistryMode ? "molecule_helper" : "general";
-		// fetchPromptStatus is async and every setState in it runs after an `await`,
-		// so this is not a synchronous update during commit. The rule cannot see
-		// through the async callback, and polling the prompt allowance on mount is
-		// exactly what this effect is for.
-		// eslint-disable-next-line react-hooks/set-state-in-effect
-		fetchPromptStatus(scope, true);
-		if (hasMoleculeHelperAccess) {
-			const secondaryScope: PromptScope = scope === "general" ? "molecule_helper" : "general";
-			fetchPromptStatus(secondaryScope, false);
-		}
-		// The allowance and the wallet, alongside the prompt counts. Same trigger: the
-		// allowance is set by the tier, so a tier change has to refetch it.
-		// eslint-disable-next-line react-hooks/set-state-in-effect
-		fetchBillingStatus();
-	}, [chemistryMode, isLoggedIn, userSubscription]);
+	function openWindow() {
+		setOpen(true);
+		void fetchPromptStatus("general");
+		if (hasMoleculeHelperAccess) void fetchPromptStatus("molecule_helper");
+		if (isLoggedIn) void fetchBillingStatus();
+	}
 
+	// Recheck on open so a transient outage doesn't leave the badge stuck offline.
 	useEffect(() => {
-		const activeHelper: HelperMode = chemistryMode ? "molecule_helper" : "coffee_helper";
-		helperConversationsRef.current[activeHelper] = {
-			chatId: currentChatId,
-			messages: [...chatMessages],
-		};
-	}, [chatMessages, currentChatId, chemistryMode]);
-
-	useEffect(() => {
-		// close on Escape
-		function onKey(e: KeyboardEvent) {
-			if (e.key === "Escape") {
-				if (mediaLightbox) {
-					setMediaLightbox(null);
-					return;
-				}
-				setOpen(false);
-			}
-		}
-		window.addEventListener("keydown", onKey);
-		return () => window.removeEventListener("keydown", onKey);
-	}, [mediaLightbox]);
-
-	// Check Python AI health up to three times per page load
-	useEffect(() => {
+		if (!open) return;
 		let cancelled = false;
 		let timeoutId: ReturnType<typeof setTimeout> | null = null;
 
@@ -1268,7 +698,7 @@ export default React.memo(function CoffeeRecommender() {
 					setSmarterAIAvailable(isHealthy);
 				}
 				return isHealthy;
-			} catch (error) {
+			} catch {
 				if (!cancelled) {
 					setSmarterAIAvailable(false);
 				}
@@ -1304,30 +734,7 @@ export default React.memo(function CoffeeRecommender() {
 				clearTimeout(timeoutId);
 			}
 		};
-	}, []);
-
-	// when the recommender opens, disable page scroll by toggling a body class
-	useEffect(() => {
-		if (typeof document === "undefined") return;
-		const cls = "recommender-open";
-		const previousHtmlOverflow = document.documentElement.style.overflow;
-		if (open) {
-			document.body.classList.add(cls);
-			// The page scrollbar lives on <html> in Chromium, so hiding only the body
-			// leaves it visible beside the popup.
-			document.documentElement.style.overflow = "hidden";
-		} else {
-			document.body.classList.remove(cls);
-		}
-		return () => {
-			document.body.classList.remove(cls);
-			document.documentElement.style.overflow = previousHtmlOverflow;
-		};
 	}, [open]);
-
-	const toggleNote = useCallback((note: string) => {
-		setSelected((s) => (s.includes(note) ? s.filter((x) => x !== note) : [...s, note]));
-	}, []);
 
 	const toggleThinkingForActiveHelper = useCallback(() => {
 		if (!hasThinkingAccess) return;
@@ -1337,111 +744,6 @@ export default React.memo(function CoffeeRecommender() {
 		}));
 	}, [activeHelperMode, hasThinkingAccess]);
 
-	// Reset textarea height when input is cleared (after send)
-	useEffect(() => {
-		if (chatInput === "" && textareaRef.current) {
-			textareaRef.current.style.height = "auto";
-		}
-	}, [chatInput]);
-
-	const recommend = useCallback(() => {
-		// Filter by collection first (Original vs Vertuo)
-		let products = allProducts;
-		if (collectionFilter !== "all") {
-			const targetCollection = collectionFilter === "original" ? "Original" : "Vertuo";
-			products = products.filter((p) => {
-				// detect by image path containing Original or Vertuo
-				return p.image.includes(`/Capsules/${targetCollection}/`);
-			});
-		}
-
-		// Enhanced keyword extraction with stemming-like simplification
-		const keywords = new Set<string>(selected.map((s) => s.toLowerCase()));
-
-		// Extract from quick query
-		if (query.trim()) {
-			query
-				.toLowerCase()
-				.split(/[^a-zA-Z\u00C0-\u017F\d]+/)
-				.filter((w) => w.length >= 3)
-				.forEach((w) => keywords.add(w));
-		}
-
-		// Extract from smart text with better tokenization
-		if (smartText.trim()) {
-			smartText
-				.toLowerCase()
-				.split(/[^a-zA-Z\u00C0-\u017F\d]+/)
-				.filter((w) => w.length >= 3)
-				.forEach((w) => {
-					keywords.add(w);
-					// add partial stems for fuzzy matching (first 4 chars if longer)
-					if (w.length > 5) keywords.add(w.slice(0, 5));
-				});
-		}
-		flavorGroups.forEach((g) => keywords.add(g.toLowerCase()));
-
-		// Enhanced scoring with multi-field weighted matching
-		const scored = products
-			.map((p) => {
-				const notes = p.notes?.map((n) => n.toLowerCase()) ?? [];
-				const nameL = p.name.toLowerCase();
-				const descL = (p.description ?? "").toLowerCase();
-				let score = 0;
-
-				keywords.forEach((kw) => {
-					// exact note match (highest weight)
-					if (notes.some((n) => n === kw)) score += 5;
-					// partial note match (substring)
-					else if (notes.some((n) => n.includes(kw) || kw.includes(n))) score += 3;
-
-					// name exact match
-					if (nameL.includes(kw)) score += 4;
-
-					// description match
-					if (descL.includes(kw)) score += 2;
-				});
-
-				// intensity preference bump if enabled
-				if (intensityEnabled && p.intensity) {
-					const diff = Math.abs(p.intensity - intensity);
-					score += Math.max(0, 4 - diff); // closer intensity gives boost
-				}
-
-				// boost limited editions slightly
-				if (p.image.includes("Limited Edition")) score += 1;
-
-				return { p, score };
-			})
-			.filter((s) => s.score > 0)
-			.sort((a, b) => {
-				// sort by score descending, then by intensity (if enabled), then by price
-				if (b.score !== a.score) return b.score - a.score;
-				if (intensityEnabled && a.p.intensity && b.p.intensity) {
-					const aDiff = Math.abs(a.p.intensity - intensity);
-					const bDiff = Math.abs(b.p.intensity - intensity);
-					if (aDiff !== bDiff) return aDiff - bDiff;
-				}
-				return b.p.priceRon - a.p.priceRon;
-			})
-			.map((s) => s.p)
-			.slice(0, 12);
-
-		// fallback: if nothing matched and there's any text input, do broad substring search
-		if (scored.length === 0 && (query.trim().length > 0 || smartText.trim().length > 0)) {
-			const combined = (query + " " + smartText).toLowerCase();
-			const alt = products
-				.filter((p) => p.name.toLowerCase().includes(combined) || p.description?.toLowerCase().includes(combined))
-				.slice(0, 8);
-			setResults(alt);
-			setStep("results");
-			return;
-		}
-
-		setResults(scored);
-		setStep("results");
-	}, [selected, smartText, flavorGroups, query, intensity, intensityEnabled, collectionFilter]);
-
 	const handleAdd = useCallback((p: CoffeeProduct) => {
 		// Open the same AddCapsulesPopup as the main page
 		setSelectedProduct(p);
@@ -1450,7 +752,7 @@ export default React.memo(function CoffeeRecommender() {
 
 	// Save current chat to history (only if logged in)
 	const saveCurrentChat = useCallback(() => {
-		if (!isLoggedIn || chatMessages.length === 0) return;
+		if (!isLoggedIn || chatMessages.length === 0) return currentChatId;
 		const preview = chatMessages[0]?.content.slice(0, 50) || "New conversation";
 
 		let category: "coffee" | "chemistry" | "general" = "general";
@@ -1458,15 +760,9 @@ export default React.memo(function CoffeeRecommender() {
 		else if (chatMode === "coffee") category = "coffee";
 
 		const chatId = currentChatId || `chat-${Date.now()}`;
-		const conversationSignature = JSON.stringify({
-			id: chatId,
-			model: selectedModel,
-			category,
-			messages: chatMessages,
-		});
-		if (conversationSignature === lastSavedConversationSignatureRef.current) {
-			return;
-		}
+		// Message arrays are immutable; avoid serializing every image just to
+		// detect an unchanged conversation on navigation.
+		if (chatHistory.find((chat) => chat.id === chatId)?.messages === chatMessages) return chatId;
 
 		const chat: ChatHistory = {
 			id: chatId,
@@ -1477,20 +773,51 @@ export default React.memo(function CoffeeRecommender() {
 			category: category,
 		};
 		const updated = [chat, ...chatHistory.filter((c) => c.id !== chat.id)];
-		lastSavedConversationSignatureRef.current = conversationSignature;
-		setChatHistory(updated);
 		saveChatHistory(updated);
 		setCurrentChatId(chat.id);
-	}, [isLoggedIn, chatMessages, currentChatId, chatHistory, selectedModel, chemistryMode, chatMode]);
+		return chat.id;
+	}, [isLoggedIn, chatMessages, currentChatId, chatHistory, selectedModel, chemistryMode, chatMode, saveChatHistory]);
 
 	// Auto-save chat when messages change (debounced, only if logged in)
 	useEffect(() => {
-		if (!isLoggedIn || chatMessages.length === 0 || step !== "chat" || isTyping) return;
+		if (!isLoggedIn || chatMessages.length === 0 || isTyping) return;
 		const timer = setTimeout(() => {
 			saveCurrentChat();
-		}, 5000); // save after the conversation settles
+		}, 1000);
 		return () => clearTimeout(timer);
-	}, [isLoggedIn, chatMessages, step, isTyping, saveCurrentChat]);
+	}, [isLoggedIn, chatMessages, isTyping, saveCurrentChat]);
+
+	const cancelRequest = useCallback(() => {
+		requestSequenceRef.current++;
+		abortControllerRef.current?.abort();
+		abortControllerRef.current = null;
+		const requestId = currentRequestIdRef.current;
+		currentRequestIdRef.current = null;
+		if (requestId) {
+			void fetch(`/api/python-chat?request_id=${encodeURIComponent(requestId)}`, { method: "DELETE" })
+				.catch(() => { /* The local request has already been aborted. */ });
+		}
+	}, []);
+	useEffect(() => cancelRequest, [cancelRequest]);
+
+	const replaceConversation = useCallback((snapshot: HelperConversationSnapshot) => {
+		cancelRequest();
+		draftSequenceRef.current++;
+		setSendingModel(null);
+		setBalanceGate(null);
+		setChatMessages(snapshot.messages);
+		setCurrentChatId(snapshot.chatId);
+		setChatInput(snapshot.draft ?? "");
+		setChatImages(snapshot.files ?? []);
+		editingMessageIdxRef.current = snapshot.editing ?? null;
+		setEditingMessageIdx(snapshot.editing ?? null);
+	}, [cancelRequest]);
+
+	const stashConversation = useCallback(() => {
+		helperConversationsRef.current[activeHelperMode] = {
+			chatId: saveCurrentChat(), messages: chatMessages, draft: chatInput, files: chatImages, editing: editingMessageIdx,
+		};
+	}, [activeHelperMode, saveCurrentChat, chatMessages, chatInput, chatImages, editingMessageIdx]);
 
 	const switchHelperMode = useCallback(
 		(nextChemistryMode: boolean) => {
@@ -1509,49 +836,23 @@ export default React.memo(function CoffeeRecommender() {
 				return;
 			}
 
-			saveCurrentChat();
-
-			const currentHelper: HelperMode = chemistryMode ? "molecule_helper" : "coffee_helper";
-			helperConversationsRef.current[currentHelper] = {
-				chatId: currentChatId,
-				messages: [...chatMessages],
-			};
-
+			stashConversation();
 			const targetHelper: HelperMode = nextChemistryMode ? "molecule_helper" : "coffee_helper";
-			const targetSnapshot = helperConversationsRef.current[targetHelper];
-
+			replaceConversation(helperConversationsRef.current[targetHelper]);
 			setChemistryMode(nextChemistryMode);
 			setChatMode(nextChemistryMode ? "general" : "coffee");
-			setChatInput("");
-			setChatImages([]);
-			editingMessageIdxRef.current = null;
-			setEditingMessageIdx(null);
-			lastSavedConversationSignatureRef.current = "";
-
-			if (targetSnapshot.messages.length > 0) {
-				setChatMessages(targetSnapshot.messages);
-				setCurrentChatId(targetSnapshot.chatId);
-				return;
-			}
-
-			setChatMessages([]);
-			setCurrentChatId(null);
 		},
-		[chemistryMode, currentChatId, chatMessages, saveCurrentChat],
+		[chemistryMode, hasMoleculeHelperAccess, notify, stashConversation, replaceConversation],
 	);
 
 	// Start a new chat
 	const startNewChat = useCallback(() => {
 		saveCurrentChat();
-		lastSavedConversationSignatureRef.current = "";
-		setChatMessages([]);
-		setCurrentChatId(null);
-		setChatInput("");
-		setChatImages([]);
-		const activeHelper: HelperMode = chemistryMode ? "molecule_helper" : "coffee_helper";
-		helperConversationsRef.current[activeHelper] = { chatId: null, messages: [] };
+		replaceConversation({ chatId: null, messages: [] });
+		setChatMode(chemistryMode ? "general" : "coffee");
 		setStep("chat");
-	}, [saveCurrentChat, chemistryMode, hasMoleculeHelperAccess]);
+		textareaRef.current?.focus({ preventScroll: true });
+	}, [saveCurrentChat, chemistryMode, replaceConversation]);
 
 	// Load a chat from history
 	const loadChat = useCallback(
@@ -1559,59 +860,52 @@ export default React.memo(function CoffeeRecommender() {
 			const chat = chatHistory.find((c) => c.id === chatId);
 			if (!chat) return;
 
-			const currentHelper: HelperMode = chemistryMode ? "molecule_helper" : "coffee_helper";
-			helperConversationsRef.current[currentHelper] = {
-				chatId: currentChatId,
-				messages: [...chatMessages],
-			};
-
+			if (chatId === currentChatId) {
+				setStep("chat");
+				return;
+			}
+			stashConversation();
 			const nextChemistryMode = chat.category === "chemistry";
-			const targetHelper: HelperMode = nextChemistryMode ? "molecule_helper" : "coffee_helper";
-			helperConversationsRef.current[targetHelper] = {
-				chatId: chat.id,
-				messages: chat.messages,
-			};
+			replaceConversation({ chatId: chat.id, messages: chat.messages });
 
-			lastSavedConversationSignatureRef.current = JSON.stringify({
-				id: chat.id,
-				model: chat.model,
-				category: chat.category,
-				messages: chat.messages,
-			});
 			setChemistryMode(nextChemistryMode);
 			setChatMode(nextChemistryMode ? "general" : chat.category === "coffee" ? "coffee" : "general");
-			setChatMessages(chat.messages);
-			setCurrentChatId(chat.id);
-			setChatInput("");
-			setChatImages([]);
 			setStep("chat");
 		},
-		[chatHistory, chemistryMode, currentChatId, chatMessages],
+		[chatHistory, currentChatId, stashConversation, replaceConversation],
 	);
 
 	// Delete a chat from history
 	const deleteChat = useCallback(
 		(chatId: string) => {
+			if (chatId === currentChatId) replaceConversation({ chatId: null, messages: [] });
+			for (const mode of ["coffee_helper", "molecule_helper"] as const) {
+				if (helperConversationsRef.current[mode].chatId === chatId) {
+					helperConversationsRef.current[mode] = { chatId: null, messages: [] };
+				}
+			}
 			const updated = chatHistory.filter((c) => c.id !== chatId);
-			setChatHistory(updated);
 			saveChatHistory(updated);
 		},
-		[chatHistory],
+		[chatHistory, currentChatId, replaceConversation, saveChatHistory],
 	);
 
 	const handleConfirmCapsules = useCallback(
-		(capsules: number) => {
+		async (capsules: number) => {
 			if (!selectedProduct) return;
+			setPopupOpen(false);
+			setSelectedProduct(null);
 			if (capsules >= 10) {
 				const sleeves = Math.floor(capsules / 10);
 				const itemName = `${selectedProduct.name} - ${selectedProduct.priceRon.toFixed(2).replace(".", ",")} RON`;
-				addItem({
+				const added = await addItem({
 					id: selectedProduct.id,
 					name: itemName,
 					price: selectedProduct.priceRon,
 					qty: sleeves,
 					image: selectedProduct.image,
 				});
+				if (!added) return;
 				notify(
 					`Added ${sleeves} sleeve${sleeves > 1 ? "s" : ""} (${capsules} capsules) of ${selectedProduct.name} to bag!`,
 					6000,
@@ -1619,8 +913,6 @@ export default React.memo(function CoffeeRecommender() {
 					"coffee",
 				);
 			}
-			setPopupOpen(false);
-			setSelectedProduct(null);
 		},
 		[selectedProduct, addItem, notify],
 	);
@@ -1683,7 +975,7 @@ export default React.memo(function CoffeeRecommender() {
 		}
 
 		return { response, products: recommendedProducts };
-	}, []);
+	}, [allProducts]);
 
 	// Fetch molecule data from backend
 	const fetchMoleculeData = useCallback(
@@ -1766,16 +1058,19 @@ export default React.memo(function CoffeeRecommender() {
 		[visualizationMode, notify],
 	);
 
-	// Smart AI-like chat handler
-	const handleChatSubmit = useCallback(async () => {
-		if (isTyping) return;
-		const now = Date.now();
-		if (now - submitCooldownRef.current < 900) return;
-		submitCooldownRef.current = now;
-
+	async function handleChatSubmit() {
+		if (isTyping || abortControllerRef.current) return;
 		const prompt = chatInput.trim();
 		if (!prompt && chatImages.length === 0) return;
 
+		const requestSequence = ++requestSequenceRef.current;
+		const controller = new AbortController();
+		abortControllerRef.current = controller;
+		draftSequenceRef.current++;
+		setSendingModel(nextMeteredModelKey);
+		setChatInput("");
+		setChatImages([]);
+		setBalanceGate(null);
 		const imageDataUrls = await Promise.all(
 			chatImages.map(
 				(file) =>
@@ -1787,16 +1082,19 @@ export default React.memo(function CoffeeRecommender() {
 					}),
 			),
 		);
+		if (controller.signal.aborted) return;
 		const validImageDataUrls = imageDataUrls.filter((value): value is string => Boolean(value));
 		const userMsg: Message = {
-			id: crypto.randomUUID(),
+			id: newFingerprint(),
 			role: "user",
 			content: prompt || (validImageDataUrls.length > 0 ? "" : "[Image attached]"),
 			...(validImageDataUrls.length > 0 ? { image: validImageDataUrls[0] } : {}),
 			...(validImageDataUrls.length > 1 ? { images: validImageDataUrls } : {}),
 		};
 		const editIdx = editingMessageIdxRef.current;
-		const messagesForApi = editIdx !== null ? chatMessages.slice(0, editIdx) : chatMessages;
+		// The API reads the last user turn. Send the image once as a file,
+		// without resending the catalogue or base64 previews of earlier turns.
+		const messages = [{ role: userMsg.role, content: userMsg.content }];
 		if (editIdx !== null) {
 			setChatMessages((m) => [...m.slice(0, editIdx), userMsg]);
 			editingMessageIdxRef.current = null;
@@ -1804,9 +1102,7 @@ export default React.memo(function CoffeeRecommender() {
 		} else {
 			setChatMessages((m) => [...m, userMsg]);
 		}
-		setChatInput("");
 		const imagesToSend = [...chatImages];
-		setChatImages([]);
 
 		let imageToSend: File | null = null;
 		if (imagesToSend.length === 1) {
@@ -1814,8 +1110,10 @@ export default React.memo(function CoffeeRecommender() {
 		} else if (imagesToSend.length > 1) {
 			try {
 				imageToSend = await combinePromptImagesAsJpeg(imagesToSend);
+				if (controller.signal.aborted) return;
 				notify(`Combined ${imagesToSend.length} images into one Coffee Helper prompt image.`, 2800, "info", "coffee");
 			} catch {
+				if (controller.signal.aborted) return;
 				imageToSend = imagesToSend[0];
 				notify(
 					"Could not combine all selected images. Sending only the first image for this prompt.",
@@ -1837,40 +1135,33 @@ export default React.memo(function CoffeeRecommender() {
 		if (imageToSend && !hasVisionAccess) {
 			const lockedVisionMsg: Message = {
 				role: "assistant",
-				content: "Image analysis is available for BASIC, PLUS, PRO, MAX, and ULTIMATE subscriptions.",
+				content: "Image analysis is available from Plus.",
 				modelUsed: "lfm3-vl-2b-q4_k_m-gguf-locked-tier",
 			};
 			setChatMessages((m) => [...m, lockedVisionMsg]);
-			setIsTyping(false);
+			abortControllerRef.current = null;
+			setSendingModel(null);
 			return;
 		}
 
-		const requestSequence = ++requestSequenceRef.current;
-		setIsTyping(true);
 		try {
-			// Create AbortController for this request
-			abortControllerRef.current = new AbortController();
-
 			// Generate unique request ID for server-side cancellation
-			const requestId = `req_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+			const requestId = `req_${newFingerprint()}`;
 			currentRequestIdRef.current = requestId;
 
-			// Always use Python chat endpoint for normal app behavior.
-			const shouldUsePython = true;
-			const endpoint = shouldUsePython ? "/api/python-chat" : "/api/chat";
 			const modelForRequest = chemistryMode ? "tanka_chemistry" : "tanka_semantic";
 			const promptScope: PromptScope = chemistryMode ? "molecule_helper" : "general";
 
 			let fetchBody: BodyInit;
-			let fetchHeaders: Record<string, string> = {};
 
 			// Always include fingerprint for prompt tracking
 			const fp = fingerprintRef.current || getOrCreateFingerprint();
 			fingerprintRef.current = fp;
+			const fetchHeaders: Record<string, string> = { "x-kafelot-fingerprint": fp, "x-kafelot-scope": promptScope };
 
-			if (imageToSend && shouldUsePython) {
+			if (imageToSend) {
 				const fd = new FormData();
-				fd.append("messages", JSON.stringify([...messagesForApi, userMsg]));
+				fd.append("messages", JSON.stringify(messages));
 				fd.append("mode", chatMode);
 				fd.append("model", modelForRequest);
 				fd.append("text_model", selectedModel);
@@ -1881,14 +1172,10 @@ export default React.memo(function CoffeeRecommender() {
 				fd.append("request_id", requestId);
 				fd.append("image", imageToSend);
 				fetchBody = fd;
-				if (fp) fetchHeaders["x-kafelot-fingerprint"] = fp;
-				fetchHeaders["x-kafelot-scope"] = promptScope;
-				} else {
-				fetchHeaders = { "Content-Type": "application/json" };
-				if (fp) fetchHeaders["x-kafelot-fingerprint"] = fp;
-				fetchHeaders["x-kafelot-scope"] = promptScope;
-					fetchBody = JSON.stringify({
-					messages: [...messagesForApi, userMsg],
+			} else {
+				fetchHeaders["Content-Type"] = "application/json";
+				fetchBody = JSON.stringify({
+					messages,
 					mode: chatMode,
 					model: modelForRequest,
 					text_model: selectedModel,
@@ -1896,7 +1183,6 @@ export default React.memo(function CoffeeRecommender() {
 					subscription: userSubscription,
 					enable_thinking: enableThinking,
 					chemistry_mode: chemistryMode,
-					context: { products: allProducts },
 					request_id: requestId,
 				});
 			}
@@ -1917,24 +1203,26 @@ export default React.memo(function CoffeeRecommender() {
 				return;
 			}
 
-			const loaded = await waitUntilLoaded();
+			const loaded = await waitUntilLoaded(undefined, controller.signal);
+			if (controller.signal.aborted) return;
 			if (!loaded.ok) {
+				const label = MODEL_LABEL_BY_KEY[nextMeteredModelKey];
 				const loadFailedMsg: Message = {
 					role: "assistant",
 					content:
 						loaded.reason === "timeout"
-							? `${selectedTextModelLabel} is still loading. It is a large model and takes several minutes on this machine -- wait a moment and send again.`
-							: `${selectedTextModelLabel} could not be loaded${loaded.error ? `: ${loaded.error}` : ""}. Please try again in a moment.`,
+							? `${label} is still loading. Please wait a moment and send again.`
+							: loaded.error || `${label} could not be loaded. Please try again in a moment.`,
 				};
 				setChatMessages((m) => [...m, loadFailedMsg]);
 				return;
 			}
 
-			const response = await fetch(endpoint, {
+			const response = await fetch("/api/python-chat", {
 				method: "POST",
 				headers: fetchHeaders,
 				body: fetchBody,
-				signal: abortControllerRef.current.signal,
+				signal: controller.signal,
 			});
 			if (requestSequence !== requestSequenceRef.current) return;
 
@@ -2028,8 +1316,6 @@ export default React.memo(function CoffeeRecommender() {
 						isLoggedIn,
 						promptScope,
 					);
-					setPromptsRemaining(normalizedCounters.promptsRemaining);
-					setPromptsLimit(normalizedCounters.promptsLimit);
 					updatePromptScopeState(promptScope, normalizedCounters, errorData.reset_date ?? null);
 					const resetText = errorData.reset_date
 						? ` Your limit resets on ${new Date(errorData.reset_date).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}.`
@@ -2047,7 +1333,7 @@ export default React.memo(function CoffeeRecommender() {
 						role: "assistant",
 						content:
 							errorData.message ||
-							"Image analysis is available for BASIC, PLUS, PRO, MAX, and ULTIMATE subscriptions.",
+							"Image analysis is available from Plus.",
 						modelUsed: errorData.model_used || "lfm3-vl-2b-q4_k_m-gguf-locked-tier",
 					};
 					setChatMessages((m) => [...m, lockedMsg]);
@@ -2084,8 +1370,6 @@ export default React.memo(function CoffeeRecommender() {
 							isLoggedIn,
 							promptScope,
 						);
-						setPromptsRemaining(normalizedCounters.promptsRemaining);
-						setPromptsLimit(normalizedCounters.promptsLimit);
 						updatePromptScopeState(promptScope, normalizedCounters);
 					}
 					if (typeof errorData.subscription_tier === "string") {
@@ -2111,9 +1395,10 @@ export default React.memo(function CoffeeRecommender() {
 			const data = await response.json();
 
 			// Check if request was cancelled on the server
-			if (data.cancelled) {
+			if (controller.signal.aborted || data.cancelled) {
 				return; // Silently exit, user cancelled
 			}
+			if (isLoggedIn) void fetchBillingStatus();
 
 			if (typeof data.subscription_tier === "string") {
 				const backendTier = normalizeUserSubscriptionTier(data.subscription_tier, userSubscription);
@@ -2133,14 +1418,8 @@ export default React.memo(function CoffeeRecommender() {
 					isLoggedIn,
 					promptScope,
 				);
-				setPromptsRemaining(normalizedCounters.promptsRemaining);
-				setPromptsLimit(normalizedCounters.promptsLimit);
 				updatePromptScopeState(promptScope, normalizedCounters);
 			} else {
-				setPromptsRemaining((prev) => {
-					if (prev === null) return prev;
-					return Math.max(0, prev - 1);
-				});
 				setPromptUsageByScope((prev) => {
 					const current = prev[promptScope];
 					if (current.promptsRemaining === null) return prev;
@@ -2198,7 +1477,7 @@ export default React.memo(function CoffeeRecommender() {
 
 			if (requestSequence !== requestSequenceRef.current) return;
 			const assistantMsg: Message = {
-				id: crypto.randomUUID(),
+				id: newFingerprint(),
 				role: "assistant",
 				content: assistantContent,
 				modelUsed: modelUsedLabel,
@@ -2250,33 +1529,15 @@ export default React.memo(function CoffeeRecommender() {
 			if (requestSequence === requestSequenceRef.current) {
 				abortControllerRef.current = null;
 				currentRequestIdRef.current = null;
-				setIsTyping(false);
+				setSendingModel(null);
 			}
 		}
-	}, [
-		chatInput,
-		chatImages,
-		chatMessages,
-		chatMode,
-		userSubscription,
-		generateFallbackResponse,
-		smarterAIAvailable,
-		chemistryMode,
-		hasThinkingAccess,
-		selectedModel,
-		selectedVisionModel,
-		hasVisionAccess,
-		thinkingEnabledByHelper,
-		visualizationMode,
-		fetchMoleculeData,
-		isTyping,
-		notify,
-		waitUntilLoaded,
-	]);
+	}
 
 	const handleVisionFileSelection = useCallback(
 		async (files: File[] | null) => {
 			if (!files || files.length === 0) return;
+			const draftSequence = draftSequenceRef.current;
 
 			const slotsAvailable = Math.max(0, maxImagesPerPrompt - chatImages.length);
 			if (slotsAvailable <= 0) {
@@ -2296,6 +1557,7 @@ export default React.memo(function CoffeeRecommender() {
 
 			for (const file of candidateFiles) {
 				const validation = await validateVisionUploadCandidate(file, userSubscription);
+				if (draftSequence !== draftSequenceRef.current) return;
 				if (!validation.ok) {
 					notify(validation.message, 4200, "error", "coffee");
 					continue;
@@ -2318,6 +1580,7 @@ export default React.memo(function CoffeeRecommender() {
 				acceptedFiles.push(previewFile);
 			}
 
+			if (draftSequence !== draftSequenceRef.current) return;
 			if (acceptedFiles.length > 0) {
 				setChatImages((prev) => [...prev, ...acceptedFiles].slice(0, maxImagesPerPrompt));
 			}
@@ -2352,1242 +1615,144 @@ export default React.memo(function CoffeeRecommender() {
 		[chatImages.length, hasVisionAutoConvert, maxImagesPerPrompt, notify, userSubscription],
 	);
 
-	// Stop generation handler
-	const handleStopGeneration = useCallback(async () => {
-		// Invalidate the in-flight request before aborting, so a late response cannot
-		// append into the conversation after the user has stopped it.
-		requestSequenceRef.current++;
-		const requestId = currentRequestIdRef.current;
-		if (abortControllerRef.current) {
-			abortControllerRef.current.abort();
-			abortControllerRef.current = null;
-		}
-		currentRequestIdRef.current = null;
+	const editMessage = useCallback((index: number) => {
+		setEditingMessageIdx(index);
+		editingMessageIdxRef.current = index;
+		setChatInput(chatMessages[index].content);
+		textareaRef.current?.focus({ preventScroll: true });
+	}, [chatMessages]);
 
-		// Cancel on the server side
-		if (requestId) {
-			try {
-				await fetch(`/api/python-chat?request_id=${requestId}`, {
-					method: "DELETE",
-				});
-			} catch (e) {
-				// Ignore cancellation errors
-				console.warn("Failed to cancel server request:", e);
-			}
-		}
+	function navigate(view: KafelotView) {
+		if (view === "history") saveCurrentChat();
+		setStep(view);
+	}
 
-		setIsTyping(false);
-		notify("Generation stopped", 2000, "info", "coffee");
-	}, [notify]);
+	function closeWindow() {
+		if (!isTyping) saveCurrentChat();
+		setOpen(false);
+	}
 
-	const handleChatKeyDown = useCallback(
-		(e: React.KeyboardEvent) => {
-			if (e.key === "Enter" && !e.shiftKey) {
-				e.preventDefault();
-				handleChatSubmit();
-			}
-		},
-		[handleChatSubmit],
-	);
-
-	const dock = (
-		<div ref={recommenderRef} className={`recommender-window ${open ? "open" : "closed"}`} role="dialog" aria-hidden={!open}>
-			<div className="recommender-header">
-				<div className="recommender-header-meta">
-					<strong>Kafelot</strong>
-					<div
-						className="smarter-ai-badge"
-						data-status={smarterAIAvailable ? "online" : "offline"}
-						title={`Smarter AI status: ${smarterAIAvailable ? "Online" : "Offline"}`}
-						aria-live="polite"
-					>
-						<span className="badge-icon">
-							<BrandAnthropicIcon size={13} />
-						</span>
-						<span className="badge-text">
-							<span className="badge-status">{smarterAIAvailable ? "Online" : "Offline"}</span>
-						</span>
-					</div>
-				</div>
-				<div className="recommender-actions">
-					<button
-						className="recommender-close"
-						aria-label="Close"
-						onClick={() => setOpen(false)}
-						style={{ display: "flex", alignItems: "center", justifyContent: "center" }}
-					>
-						<XIcon size={24} />
-					</button>
-				</div>
-			</div>
-			<div className="recommender-body" data-step={step}>
-				{step === "greeting" && (
-					<div className="recommender-greeting">
-						<p className="recommender-greeting-intro">
-							Hello! I&apos;m Kafelot, your coffee pilot explorer. I can recommend capsules based on your
-							preferences, answer questions about coffee, and help you discover new flavors.
-						</p>
-						{!isLoggedIn && (
-							<div className="login-notice">
-								<div
-									style={{
-										fontSize: "0.9rem",
-										color: "rgba(250, 204, 144, 0.7)",
-										margin: "0.5rem 0",
-										display: "flex",
-										alignItems: "center",
-										gap: "0.5rem",
-									}}
-								>
-									<BulbSvg className="recommender-inline-icon" />{" "}
-									<div>
-										<strong>Tip:</strong> Log in to unlock chat history and subscription-based LFM 3 for
-										Molecule Helper text chemistry.
-									</div>
-								</div>
-							</div>
-						)}
-						<div className="recommender-cta recommender-tabs">
-							<button onClick={() => setStep("chat")}>
-								<MessageCircleIcon className="recommender-inline-icon" />
-								<span className="recommender-tab-content">
-									<span className="recommender-tab-title">Chat with me</span>
-									<span className="recommender-tab-subtitle">Coffee help and molecule guidance</span>
-								</span>
-							</button>
-							<button onClick={() => setStep("prefs")}>
-								<MagnifierIcon className="recommender-inline-icon" />
-								<span className="recommender-tab-content">
-									<span className="recommender-tab-title">Advanced search</span>
-									<span className="recommender-tab-subtitle">Filter by notes, intensity, and collection</span>
-								</span>
-							</button>
-							<button
-								onClick={async () => {
-									setStep("results");
-									const cachedPopular = readSnapshot<Array<{ product_id: string }>>(
-										POPULAR_PRODUCTS_CACHE_KEY,
-										POPULAR_PRODUCTS_CACHE_TTL_MS,
-									);
-									if (cachedPopular?.length) {
-										const popular = cachedPopular
-											.map((p) => allProductsById.get(p.product_id))
-											.filter(Boolean) as CoffeeProduct[];
-										if (popular.length > 0) {
-											setResults(popular);
-											return;
-										}
-									}
-
-									// Try to fetch popular from API first
-									try {
-										const API_BASE =
-											typeof window === "undefined"
-												? process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000"
-												: "";
-										const res = await fetch(`${API_BASE}/api/orders/popular?limit=5`);
-										if (res.ok) {
-											const data = await res.json();
-											if (data.products && data.products.length > 0) {
-												// Map API products to CoffeeProduct objects
-												const popular = data.products
-													.map((p: { product_id: string }) => allProductsById.get(p.product_id))
-													.filter(Boolean) as CoffeeProduct[];
-												if (popular.length > 0) {
-													setResults(popular);
-													return;
-												}
-											}
-										}
-									} catch {
-										// Fall back to static data
-									}
-									// Fallback: show first 5 products
-									setResults(allProducts.slice(0, 5));
-								}}
-							>
-								<RocketIcon className="recommender-inline-icon" />
-								<span className="recommender-tab-content">
-									<span className="recommender-tab-title">Show popular</span>
-									<span className="recommender-tab-subtitle">Top capsules chosen by shoppers</span>
-								</span>
-							</button>
-							{isLoggedIn && chatHistory.length > 0 && (
-								<button onClick={() => setStep("history")}>
-									<HistoryCircleIcon className="recommender-inline-icon" />
-									<span className="recommender-tab-content">
-										<span className="recommender-tab-title">Chat history</span>
-										<span className="recommender-tab-subtitle">Resume saved conversations</span>
-									</span>
-								</button>
-							)}
-							{isLoggedIn && (
-								<button onClick={() => setStep("stats")}>
-									<ChartBarIcon className="recommender-inline-icon" /> Stats
-								</button>
-							)}
-						</div>
-					</div>
-				)}
-
-				{step === "prefs" && (
-					<div className="recommender-prefs">
-						<label className="label-small">Coffee type</label>
-						<div className="prefs-list">
-							{["all", "original", "vertuo"].map((type) => (
-								<button
-									key={type}
-									type="button"
-									className={`prefs-chip ${collectionFilter === type ? "active" : ""}`}
-									onClick={() => setCollectionFilter(type as typeof collectionFilter)}
-								>
-									{type.charAt(0).toUpperCase() + type.slice(1)}
-								</button>
-							))}
-						</div>
-
-						<label className="label-small">Quick search</label>
-						<input
-							placeholder="Type flavors you like (e.g. chocolate, floral)"
-							value={query}
-							onChange={(e) => setQuery(e.target.value)}
-						/>
-
-						<label className="label-small">Smart mode — describe what you want</label>
-						<textarea
-							placeholder="I love rich chocolate with a touch of caramel and citrus notes..."
-							value={smartText}
-							onChange={(e) => setSmartText(e.target.value)}
-							rows={4}
-						/>
-
-						<div className="prefs-row">
-							<div className="prefs-col">
-								<label className="label-small">Select flavor notes</label>
-								<div className="prefs-list">
-									{allNotes.slice(0, 24).map((note) => (
-										<button
-											key={note}
-											type="button"
-											className={`prefs-chip ${selected.includes(note) ? "active" : ""}`}
-											onClick={() => toggleNote(note)}
-										>
-											{note}
-										</button>
-									))}
-								</div>
-							</div>
-							<div className="prefs-col prefs-col-narrow">
-								<div className="intensity-filter-wrapper">
-									<label className="intensity-filter-label">
-										<input
-											type="checkbox"
-											checked={intensityEnabled}
-											onChange={(e) => setIntensityEnabled(e.target.checked)}
-										/>
-										Filter by intensity
-									</label>
-									<div className="intensity-slider-group">
-										<input
-											type="range"
-											min={1}
-											max={13}
-											value={intensity}
-											onChange={(e) => {
-												const newIntensity = Number(e.target.value);
-												setIntensity(newIntensity);
-												// Update CSS variable for gradient fill
-												const percentage = ((newIntensity - 1) / (13 - 1)) * 100;
-												(e.target as HTMLInputElement).style.setProperty("--value", `${percentage}%`);
-											}}
-											onInput={(e) => {
-												// Update gradient on input event too for smooth feedback
-												const newIntensity = Number(e.currentTarget.value);
-												const percentage = ((newIntensity - 1) / (13 - 1)) * 100;
-												(e.currentTarget as HTMLInputElement).style.setProperty(
-													"--value",
-													`${percentage}%`,
-												);
-											}}
-											disabled={!intensityEnabled}
-										/>
-										<span className="intensity-value">{intensity}</span>
-									</div>
-								</div>
-
-								<label className="label-small" style={{ marginTop: "12px" }}>
-									Flavor groups
-								</label>
-								<div className="prefs-list">
-									{["chocolate", "citrus", "floral", "nutty", "caramel", "spicy"].map((g) => (
-										<button
-											key={g}
-											type="button"
-											className={`prefs-chip ${flavorGroups.includes(g) ? "active" : ""}`}
-											onClick={() =>
-												setFlavorGroups((s) => (s.includes(g) ? s.filter((x) => x !== g) : [...s, g]))
-											}
-										>
-											{g}
-										</button>
-									))}
-								</div>
-							</div>
-						</div>
-
-						<div className="recommender-cta">
-							<button onClick={() => recommend()}>Find Capsules</button>
-							<button onClick={() => setStep("greeting")}>Back</button>
-						</div>
-					</div>
-				)}
-
-				{step === "results" && (
-					<div className="recommender-results">
-						{results.length === 0 ? (
-							<p>No matches found — try different notes or a simpler query.</p>
-						) : (
-							<div className="results-list">
-								{results.map((r) => {
-									const forcedVariant =
-										collectionFilter === "all" ? undefined : (collectionFilter as CapsuleVariant);
-									const productStock = getVariantStock(stockData, r.id, r.image, forcedVariant);
-									const stock = productStock?.stock ?? 100; // fallback avoids false out-of-stock when API is unavailable
-									const isOutOfStock = productStock?.stockStatus === "out_of_stock" || stock <= 0;
-									const isLowStock = productStock?.stockStatus === "low_stock" || (stock > 0 && stock < 40);
-
-									return (
-										<div
-											key={r.id}
-											className={`result-item ${isOutOfStock ? "out-of-stock" : ""}`}
-											style={isOutOfStock ? { opacity: 0.5, filter: "grayscale(50%)" } : undefined}
-										>
-											<Image src={r.image} alt={r.name} width={70} height={48} unoptimized={true} />
-											<div className="result-meta">
-												<div className="result-name">{r.name}</div>
-												<div className="result-desc">{r.description}</div>
-												<div className="result-notes">
-													{(r.notes ?? []).slice(0, 3).map((n) => (
-														<span key={n} className="note-pill small">
-															{n}
-														</span>
-													))}
-												</div>
-												{/* Stock status badge */}
-												<div
-													className={`stock-badge ${
-														isOutOfStock ? "out-of-stock" : isLowStock ? "low-stock" : "in-stock"
-													}`}
-													style={{
-														fontSize: "0.75rem",
-														padding: "2px 8px",
-														borderRadius: "4px",
-														marginBottom: "4px",
-														display: "inline-block",
-														backgroundColor: isOutOfStock
-															? "rgba(231, 76, 60, 0.2)"
-															: isLowStock
-																? "rgba(243, 156, 18, 0.2)"
-																: "rgba(46, 204, 113, 0.2)",
-														color: isOutOfStock ? "#e74c3c" : isLowStock ? "#f39c12" : "#2ecc71",
-													}}
-												>
-													{isOutOfStock
-														? "Out of stock"
-														: isLowStock
-															? `${stock} sleeves left`
-															: "In Stock"}
-												</div>
-												<div className="result-actions">
-													<button
-														className="btn-ghost"
-														onClick={() => handleAdd(r)}
-														disabled={isOutOfStock}
-														style={isOutOfStock ? { opacity: 0.5, cursor: "not-allowed" } : undefined}
-													>
-														{isOutOfStock ? "Out of stock" : "Add to bag"}
-													</button>
-													<button
-														className="btn-link"
-														onClick={() => {
-															setQuery(r.name);
-															setStep("prefs");
-														}}
-													>
-														More like this
-													</button>
-												</div>
-											</div>
-										</div>
-									);
-								})}
-							</div>
-						)}
-						<div className="recommender-cta results-cta">
-							<button
-								onClick={() => {
-									setStep("prefs");
-									setResults([]);
-								}}
-							>
-								Refine
-							</button>
-							<button
-								onClick={() => {
-									setStep("greeting");
-									setResults([]);
-								}}
-							>
-								← Back
-							</button>
-						</div>
-					</div>
-				)}
-
-				{step === "chat" && (
-					<div className="recommender-chat">
-						<div className="chat-mode-toggle">
-							<button
-								className={chatMode === "coffee" ? "active" : ""}
-								onClick={() => {
-									switchHelperMode(false);
-								}}
-								title="Coffee Helper Mode - Focused on Nespresso recommendations"
-							>
-								<CoffeeIcon size={16} /> Coffee Helper
-							</button>
-
-							<button
-								className={chemistryMode ? "active chemistry-mode" : "chemistry-mode"}
-								onClick={() => {
-									switchHelperMode(true);
-								}}
-								title={
-									hasVisionAccess
-										? "Molecule Helper - text chemistry plus LFM 3 VL vision analysis."
-										: "Molecule Helper - text chemistry mode only. Vision upload requires BASIC or higher."
-								}
-							>
-								<BrandGrokIcon size={16} /> Molecule Helper
-							</button>
-						</div>
-
-						<details className="chat-model-settings">
-							<summary>
-								<span className="settings-model"><BrandLiquidIcon size={14} /> {MODEL_LABEL_BY_KEY[selectedModel]}</span>
-								<span className="settings-state">{thinkingEnabledForActiveHelper ? "Thinking ON" : "Thinking OFF"}</span>
-							</summary>
-							<div className="chat-model-settings-body">
-								<div className="subscription-info-box">
-									<div className="subscription-status">
-										<div className="subscription-status-title">
-											<ShoppingCartIcon size={16} />
-											<span>
-												<strong>Subscription:</strong> {subscriptionTierLabel}
-											</span>
-										</div>
-										<div className="model-access-list">
-											{allowedTextModels.map((modelKey) => (
-													<span key={modelKey} className="model-access-chip lfm">
-													<BrandLiquidIcon size={13} />
-															{MODEL_LABEL_BY_KEY[modelKey]}
-												</span>
-											))}
-											{hasVisionAccess ? (
-												allowedVisionModels.map((visionKey) => (
-													<span key={visionKey} className="model-access-chip clip">
-														<CameraIcon size={13} /> {MODEL_LABEL_BY_KEY[visionKey]}
-													</span>
-												))
-											) : (
-												<span className="model-access-chip qwen">
-													<LockIcon size={12} /> Vision locked on Free tier
-												</span>
-											)}
-											{allowedAudioModels.map((audioKey) => (
-												<span key={audioKey} className="model-access-chip lfm">
-													<BrandLiquidIcon size={13} /> {MODEL_LABEL_BY_KEY[audioKey]}
-												</span>
-											))}
-											{hasOmniAccess ? (
-												<span className="model-access-chip lfm">
-													<BrandLiquidIcon size={13} /> {MODEL_LABEL_BY_KEY[OMNI_MODEL_2B]}
-												</span>
-											) : null}
-											<ModelLoadingBar modelKey={selectedModel} state={modelLoad} compact />
-										</div>
-										<p className="model-access-note">
-											{chemistryMode
-												? hasVisionAccess
-													? "Molecule Helper supports text chemistry plus LFM 3 VL vision analysis."
-													: "Molecule Helper text chemistry is available. Vision uploads require PLUS or higher."
-												: hasOmniAccess
-													? "ULTIMATE includes every LFM 3 model: 1.7B, VL, Audio and Omni."
-													: allowedAudioModels.length > 0
-														? "MAX includes LFM 3 1.7B, VL and Audio."
-														: hasVisionAccess
-															? "This plan includes LFM 3 1.7B and LFM 3 VL vision."
-															: hasThinkingAccess
-																? "This plan includes LFM 3 1.7B with optional reasoning."
-																: "FREE uses LFM 3 1.7B."}
-										</p>
-										{!isLoggedIn && (
-											<p className="model-login-note">
-												Log in to unlock subscription-based model selection and higher prompt limits.
-											</p>
-										)}
-									</div>
-								</div>
-
-								<div className="model-selector">
-									<label className="kafelot-field-label">
-										<BrandGeminiIcon size={16} /> Text Model
-									</label>
-									<select
-										className="kafelot-select"
-										value={selectedModel}
-										onChange={(e) => setSelectedModelIntent(e.target.value as TextModelKey)}
-									>
-										{allowedTextModels.map((modelKey) => (
-											<option key={modelKey} value={modelKey}>
-												{MODEL_LABEL_BY_KEY[modelKey]}
-											</option>
-										))}
-									</select>
-								</div>
-
-								<div className="model-selector">
-									<label className="kafelot-field-label">
-										<CameraIcon size={16} /> Vision Model
-									</label>
-									<select
-										className="kafelot-select"
-										value={selectedVisionModel}
-										onChange={(e) => setSelectedVisionModelIntent(e.target.value as VisionModelKey)}
-										disabled={!hasVisionAccess}
-									>
-										{(hasVisionAccess ? allowedVisionModels : [VISION_MODEL_2B]).map((visionKey) => (
-											<option key={visionKey} value={visionKey}>
-												{MODEL_LABEL_BY_KEY[visionKey as VisionModelKey]}
-											</option>
-										))}
-									</select>
-								</div>
-
-								<div className="model-selector">
-									<label className="kafelot-field-label">
-										<BrandQwenIcon size={16} /> Thinking (
-										{chemistryMode ? "Molecule Helper" : "Coffee Helper"})
-									</label>
-									<button
-										className={thinkingEnabledForActiveHelper ? "active" : ""}
-										onClick={toggleThinkingForActiveHelper}
-										disabled={!thinkingEligibleModel}
-										title={
-											hasThinkingAccess
-												? thinkingEligibleModel
-													? "Enable or disable Thinking for this helper."
-													: "Thinking is unavailable for this model."
-												: "Thinking mode requires a paid plan with LFM 3 1.7B."
-										}
-									>
-										<span style={{ display: "inline-flex", alignItems: "center", justifyContent: "center" }}>
-											<BrandLiquidIcon size={16} />
-										</span>
-										{thinkingEnabledForActiveHelper ? "Thinking ON" : "Thinking OFF"}
-									</button>
-								</div>
-								<p className="thinking-hint">
-									{hasThinkingAccess
-										? thinkingEligibleModel
-											? "Thinking is saved separately for Coffee Helper and Molecule Helper. You can still use /think or /no_think per message."
-											: "Thinking is a capability of LFM 3 1.7B; select it to enable the toggle."
-										: "Thinking mode requires a paid plan with LFM 3 1.7B."}
-								</p>
-
-								{chemistryMode && (
-									<div className="visualization-mode-selector" style={{ marginTop: "1rem" }}>
-										<label
-											style={{
-												display: "flex",
-												alignItems: "center",
-												gap: "0.5rem",
-												marginBottom: "0.5rem",
-											}}
-										>
-											<MagnifierIcon size={16} /> Molecule Display:
-										</label>
-										<div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-											<button
-												className={visualizationMode === "text" ? "active" : ""}
-												onClick={() => setVisualizationMode("text")}
-												title="Text only - Show molecular properties without visualization"
-											>
-												<FileDescriptionIcon size={14} /> Text Only
-											</button>
-											<button
-												className={visualizationMode === "2d" ? "active" : ""}
-												onClick={() => setVisualizationMode("2d")}
-												title="2D Structure - SVG molecular diagram"
-											>
-												2D Structure
-											</button>
-											<button
-												className={visualizationMode === "3d" ? "active" : ""}
-												onClick={() => setVisualizationMode("3d")}
-												title="3D Model - SDF format for PyMOL"
-											>
-												3D Model
-											</button>
-											<button
-												className={visualizationMode === "both" ? "active" : ""}
-												onClick={() => setVisualizationMode("both")}
-												title="Both 2D & 3D - Show all visualizations"
-											>
-												<RefreshIcon size={14} /> Both
-											</button>
-										</div>
-										<div className="visualization-mode-hint">
-											Chemistry replies always use the model. This selector decides whether to show text
-											only, 2D, 3D, or both molecule views when a molecule is detected.
-										</div>
-									</div>
-								)}
-
-								{/* Model descriptions below buttons */}
-								<div className="model-description">
-									<div className="description-content">
-										<div className="model-description-title">
-											<SparklesIcon size={16} /> Kafelot
-										</div>
-										<p>
-											Text model: {MODEL_LABEL_BY_KEY[selectedModel]}. Vision model:{" "}
-											{hasVisionAccess
-												? MODEL_LABEL_BY_KEY[selectedVisionModel]
-												: "Locked on Free tier"}
-											.
-										</p>
-									</div>
-								</div>
-							</div>
-						</details>
-
-						<div ref={chatMessagesRef} className="chat-messages" role="log" aria-live="polite" aria-relevant="additions text" aria-busy={isTyping}>
-							{chatMessages.length === 0 && (
-								<div className={`chat-welcome ${chemistryMode ? "molecule-helper-welcome" : ""}`}>
-									{chatMode === "coffee" ? (
-										<>
-											<div style={{ fontWeight: 600 }}>
-												<CoffeeIcon size={16} className="inline mr-1" />{" "}
-												<strong>Coffee Helper Mode</strong>
-											</div>
-											<p>Ask me anything about Nespresso capsules! For example:</p>
-											<ul>
-												<li>&quot;I want something strong for the morning&quot;</li>
-												<li>&quot;What pairs well with dessert?&quot;</li>
-												<li>&quot;I like sweet, chocolatey flavors&quot;</li>
-											</ul>
-										</>
-									) : chemistryMode ? (
-										<>
-											<div style={{ fontWeight: 600 }}>
-												<BrandGrokIcon size={16} className="inline mr-1" />{" "}
-												<strong>Molecule Helper</strong>{" "}
-												<span style={{ color: "rgba(250, 204, 144, 0.6)" }}>(LFM 3 VL Vision)</span>
-											</div>
-											<p>Explore molecular structures with 2D/3D visualizations! Try asking:</p>
-											<ul>
-												<li>&quot;Show me caffeine molecule&quot;</li>
-												<li>&quot;What is the structure of aspirin?&quot;</li>
-												<li>&quot;Display glucose in 3D&quot;</li>
-											</ul>
-										</>
-									) : (
-										<>
-											<div style={{ fontWeight: 600 }}>
-												<CoffeeIcon size={16} className="inline mr-1" />{" "}
-												<strong>Coffee Helper Mode</strong>
-											</div>
-											<p>Ask me anything about coffee topics, brewing techniques, and more. Try asking:</p>
-											<ul>
-												<li>&quot;How do different brewing methods affect flavor?&quot;</li>
-												<li>&quot;Tell me about single-origin vs blends&quot;</li>
-												<li>&quot;What are the health benefits of coffee?&quot;</li>
-											</ul>
-										</>
-									)}
-								</div>
-							)}
-							{chatMessages.map((msg, idx) => {
-								const molecule = msg.molecule;
-								const stylizedModel = msg.role === "assistant" ? getStylizedModelInfo(msg.modelUsed) : null;
-								const has2d = Boolean(molecule?.svg);
-								const has3d = Boolean(molecule?.sdf);
-								const showMolecule = msg.role === "assistant" && (has2d || has3d);
-								const moleculeTitle = molecule?.name || molecule?.chembl_id || "Molecule";
-								const svgDataUrl =
-									has2d && molecule?.svg
-										? molecule.svg.startsWith("data:")
-											? molecule.svg
-											: `data:image/svg+xml;utf8,${encodeURIComponent(molecule.svg)}`
-										: "";
-								const interactive3d =
-									has3d && Boolean(molecule?.sdf?.includes("<script") || molecule?.sdf?.includes("<!DOCTYPE"));
-								const messageImages =
-									msg.role === "user"
-										? Array.isArray(msg.images) && msg.images.length > 0
-											? msg.images
-											: msg.image
-												? [msg.image]
-												: []
-										: [];
-
-								return (
-									<div key={messageKey(msg)} className={`chat-message ${msg.role}`} data-message-id={msg.id}>
-										{msg.role === "assistant" && (
-											<div className="chat-avatar">
-												<BrandLiquidIcon size={20} />
-											</div>
-										)}
-										{msg.role === "user" && messageImages.length > 0 && (
-											<div
-												className="chat-bubble-image"
-												style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}
-											>
-												{messageImages.map((imageSrc, imageIdx) => (
-													<img
-														key={`${idx}-img-${imageIdx}`}
-														src={imageSrc}
-														alt={`Attached image ${imageIdx + 1}`}
-														className="chat-clickable-image"
-														onClick={() =>
-															setMediaLightbox({
-																type: "image",
-																src: imageSrc,
-																title: `Attached image ${imageIdx + 1}`,
-															})
-														}
-													/>
-												))}
-											</div>
-										)}
-										{msg.content && (
-											<>
-												<div className="chat-bubble-row">
-													{msg.role === "user" &&
-														tierCanEditPrompt(userSubscription) && (
-															<button
-																className="chat-msg-edit-btn"
-																onClick={() => {
-																	setEditingMessageIdx(idx);
-																	editingMessageIdxRef.current = idx;
-																	setChatInput(msg.content);
-																}}
-																title="Edit message"
-															>
-																<PenIcon size={15} />
-															</button>
-														)}
-													<div className="chat-bubble">
-														{msg.content.split("\n").map((line, i) => (
-															<React.Fragment key={i}>
-																{formatMarkdown(line)}
-																{i < msg.content.split("\n").length - 1 && <br />}
-															</React.Fragment>
-														))}
-													</div>
-												</div>
-												{msg.role === "assistant" && msg.modelUsed && stylizedModel && (
-													<div className={`chat-model-used model-${stylizedModel.accent}`}>
-														<span className="chat-model-icon">
-															{stylizedModel.accent === "lfm" ? (
-																<BrandLiquidIcon size={12} />
-															) : stylizedModel.accent === "minilm" ? (
-																<BrandGeminiIcon size={12} />
-															) : stylizedModel.accent === "clip" ? (
-																<CameraIcon size={12} />
-															) : (
-																<BrandAnthropicIcon size={12} />
-															)}
-														</span>
-														<span className="chat-model-text">{stylizedModel.label}</span>
-													</div>
-												)}
-											</>
-										)}
-
-										{showMolecule && molecule && (
-											<div className="chat-molecule-card">
-												<div className="chat-molecule-head">
-													<div className="chat-molecule-title">
-														<SparklesIcon size={16} />
-														<strong>{moleculeTitle}</strong>
-													</div>
-													{molecule.chembl_id && (
-														<span className="chat-molecule-id">{molecule.chembl_id}</span>
-													)}
-												</div>
-												<div className={`chat-molecule-visual-grid ${has2d && has3d ? "split" : ""}`}>
-													{has2d && (
-														<div className="chat-molecule-panel">
-															<div className="chat-molecule-panel-title">2D Structure</div>
-															<button
-																type="button"
-																className="chat-molecule-preview-button"
-																onClick={() =>
-																	setMediaLightbox({
-																		type: "image",
-																		src: svgDataUrl,
-																		title: `${moleculeTitle} · 2D`,
-																	})
-																}
-															>
-																{molecule.svg?.startsWith("data:") ? (
-																	<img
-																		src={molecule.svg}
-																		alt={`${moleculeTitle} 2D`}
-																		className="chat-molecule-image"
-																	/>
-																) : (
-																	<div
-																		className="svg-container"
-																		dangerouslySetInnerHTML={{ __html: molecule.svg || "" }}
-																	/>
-																)}
-															</button>
-														</div>
-													)}
-
-													{has3d && (
-														<div className="chat-molecule-panel">
-															<div className="chat-molecule-panel-title-row">
-																<span className="chat-molecule-panel-title">3D View</span>
-																{interactive3d && (
-																	<button
-																		type="button"
-																		className="chat-molecule-expand-btn"
-																		onClick={() =>
-																			setMediaLightbox({
-																				type: "html",
-																				src: molecule.sdf || "",
-																				title: `${moleculeTitle} · 3D`,
-																			})
-																		}
-																	>
-																		Expand
-																	</button>
-																)}
-															</div>
-															{interactive3d ? (
-																<iframe
-																	srcDoc={molecule.sdf}
-																	className="chat-molecule-iframe"
-																	title={`${moleculeTitle} 3D preview`}
-																	sandbox="allow-scripts"
-																	loading="lazy"
-																/>
-															) : (
-																<div className="sdf-info">
-																	<button
-																		onClick={() => {
-																			const blob = new Blob([molecule.sdf || ""], {
-																				type: "chemical/x-mdl-sdfile",
-																			});
-																			const url = URL.createObjectURL(blob);
-																			const a = document.createElement("a");
-																			a.href = url;
-																			a.download = `${molecule.chembl_id || moleculeTitle}.sdf`;
-																			a.click();
-																			URL.revokeObjectURL(url);
-																		}}
-																		className="download-sdf-btn"
-																	>
-																		<ArrowNarrowDownIcon size={14} /> Download SDF
-																	</button>
-																	<pre className="sdf-preview">
-																		{molecule.sdf?.substring(0, 420)}...
-																	</pre>
-																</div>
-															)}
-														</div>
-													)}
-												</div>
-											</div>
-										)}
-
-										{msg.products && msg.products.length > 0 && (
-											<div className="chat-products">
-												{msg.products.map((p) => {
-													if (!p || !p.id) return null;
-													const productStock = getVariantStock(stockData, p.id, p.image);
-													const stock = productStock?.stock ?? 100;
-													const isOutOfStock = stock === 0;
-
-													return (
-														<div
-															key={p.id}
-															className="chat-product-card"
-															style={
-																isOutOfStock
-																	? { opacity: 0.5, filter: "grayscale(50%)" }
-																	: undefined
-															}
-														>
-															{p.image && (
-																<Image
-																	src={p.image}
-																	alt={p.name}
-																	width={50}
-																	height={35}
-																	unoptimized={true}
-																/>
-															)}
-															<div className="chat-product-info">
-																<strong>{p.name}</strong>
-																<span className="chat-product-intensity">
-																	Intensity: {p.intensity ?? "N/A"}
-																</span>
-																{isOutOfStock && (
-																	<span style={{ fontSize: "0.7rem", color: "#e74c3c" }}>
-																		Out of stock
-																	</span>
-																)}
-															</div>
-															<button
-																className="chat-add-btn"
-																onClick={() => handleAdd(p)}
-																disabled={isOutOfStock}
-																style={{
-																	...(isOutOfStock
-																		? { opacity: 0.5, cursor: "not-allowed" }
-																		: {}),
-																	display: "flex",
-																	alignItems: "center",
-																	justifyContent: "center",
-																}}
-															>
-																{isOutOfStock ? <XIcon size={14} /> : "+"}
-															</button>
-														</div>
-													);
-												})}
-											</div>
-										)}
-									</div>
-								);
-							})}
-							{isTyping && (
-								<div className="chat-message assistant">
-									<div className="chat-bubble typing">
-										<span></span>
-										<span></span>
-										<span></span>
-									</div>
-								</div>
-							)}
-						</div>
-						<div className="chat-input-area">
-							{chatImages.length > 0 && (
-								<div className="chat-image-preview">
-									{chatImages.map((imageFile, imageIdx) => chatImagePreviews[imageIdx] ? (
-										<div key={`${imageFile.name}-${imageFile.size}-${imageFile.lastModified}`} className="chat-image-item">
-											<img
-												src={chatImagePreviews[imageIdx]}
-												alt={`Selected image ${imageIdx + 1}`}
-												className="chat-image-thumb"
-											/>
-											<button
-												onClick={() =>
-													setChatImages((prev) => prev.filter((_, idxToKeep) => idxToKeep !== imageIdx))
-												}
-												className="chat-image-clear"
-												title="Remove image"
-											>
-												×
-											</button>
-										</div>
-									) : null)}
-								</div>
-							)}
-							{editingMessageIdx !== null && (
-								<div className="chat-editing-indicator">
-									<PenIcon size={12} />
-									<span>Editing message</span>
-									<button
-										onClick={() => {
-											setEditingMessageIdx(null);
-											editingMessageIdxRef.current = null;
-											setChatInput("");
-										}}
-									>
-										<XIcon size={12} /> Cancel
-									</button>
-								</div>
-							)}
-							<div className="chat-input-row">
-								{hasVisionAccess && (
-									<button
-										className="camera-btn"
-										onClick={() => fileInputRef.current?.click()}
-										title="Attach image"
-										aria-label="Attach image"
-										style={{ color: chatImages.length > 0 ? "var(--accent-gold, #f5c842)" : "currentColor" }}
-									>
-										<CameraIcon size={20} />
-									</button>
-								)}
-								<textarea
-									ref={textareaRef}
-									value={chatInput}
-									onChange={(e) => {
-										setChatInput(e.target.value);
-										e.target.style.height = "auto";
-										e.target.style.height = e.target.scrollHeight + "px";
-									}}
-									onKeyDown={handleChatKeyDown}
-									placeholder={
-										chemistryMode
-											? "Ask about a molecule by name, formula, or ChEMBL ID..."
-											: chatMode === "coffee"
-												? "Ask about coffee capsules, flavors, or brewing..."
-												: "Ask me anything - coffee, tech, science, or just chat..."
-									}
-									rows={1}
-								/>
-								<button
-									onClick={isTyping ? handleStopGeneration : handleChatSubmit}
-									disabled={!isTyping && !chatInput.trim() && chatImages.length === 0}
-									className={`send-btn${isTyping ? " stop-btn" : ""}`}
-									title={isTyping ? "Stop generation" : "Send message"}
-									aria-label={isTyping ? "Stop generation" : "Send message"}
-								>
-									{isTyping ? (
-										<span className="stop-square" />
-									) : (
-										<SendHorizontalIcon size={18} />
-									)}
-								</button>
-							</div>
-							{hasVisionAccess && (
-								<div className="chat-vision-hint">
-									{visionUploadPolicyHint}
-								</div>
-							)}
-							<input
-								ref={fileInputRef}
-								type="file"
-								multiple={maxImagesPerPrompt > 1}
-								accept=".webp,.png,.avif,.tif,.tiff,.svg,.jpg,.jpeg,.heic,image/webp,image/png,image/avif,image/tiff,image/svg+xml,image/jpeg,image/heic"
-								style={{ display: "none" }}
-								onChange={(e) => {
-									const files = Array.from(e.target.files || []);
-									void handleVisionFileSelection(files.length > 0 ? files : null);
-									e.target.value = "";
-								}}
-							/>
-						</div>
-{balanceGate ? <AiBalanceExhausted gate={balanceGate} /> : null}
-					<div className="recommender-cta">
-						{/* An anchor, not a button: this navigates and opens a new tab, which is
-						    what <a target="_blank" rel="noopener noreferrer"> does correctly for
-						    keyboard and screen-reader users. window.open() from a button would
-						    lose the link role and the destination.
-
-						    The href comes from the canonical page helper because the Playground is a
-						    page slug, not a route: the app serves these from one route keyed by
-						    ?page=, so a hand-written "/playground" 404s -- and would keep 404ing
-						    unnoticed, since the link still looks right in the markup. */}
-						<a
-							href={buildPageHref("playground")}
-							target="_blank"
-							rel="noopener noreferrer"
-						>
-							Spectre Playground
-						</a>
-						<button onClick={startNewChat}>
-							<RefreshIcon size={16} className="inline mr-1" /> New Chat
-						</button>
-							<button
-								onClick={() => {
-									saveCurrentChat();
-									setStep("history");
-								}}
-							>
-								<HistoryCircleIcon size={16} /> History
-							</button>
-							<button onClick={() => setStep("greeting")}>Back</button>
-						</div>
-
-						{/* Monthly allowance. Replaces the prompt counter: usage is metered in RON
-						    across every model, so one number answers "what have I got left" where
-						    the prompt count only ever described one model. */}
-						{allowanceRemaining !== null && (
-							<div className="kafelot-prompt-counter">
-								{allowanceRemaining > 0 ? (
-									<span>
-										{allowanceRemaining.toFixed(2)} RON left this month
-									</span>
-								) : (
-									<span className="limit-hit">
-										Monthly allowance used
-										{allowanceResetAt
-											? ` — resets ${new Date(allowanceResetAt).toLocaleDateString("en-US", {
-												month: "long",
-												day: "numeric",
-											})}`
-											: ""}
-									</span>
-								)}
-							</div>
-						)}
-
-						{/* Wallet, for an account that funds the playground with a card. Separate
-						    from the allowance because it is money the customer owns and it does not
-						    reset monthly. */}
-						{walletBalance !== null && walletBalance < 0 && (
-							<div className="kafelot-prompt-counter">
-								<span className="limit-hit">
-									Wallet {walletBalance.toFixed(2)} RON — top up in your account
-								</span>
-							</div>
-						)}
-
-						{/* Disclaimer */}
-						<div className="kafelot-disclaimer">
-							Kafelot is AI and can make mistakes, including about people.{" "}
-							<a href="/kafelot-privacy" target="_blank" rel="noopener noreferrer">
-								Your privacy &amp; Kafelot
-							</a>
-						</div>
-					</div>
-				)}
-
-				{step === "history" && (
-					<div className="recommender-history">
-						<h3 style={{ margin: "0 0 12px 0", fontSize: "16px", display: "flex", alignItems: "center", gap: "8px" }}>
-							Chat History <ClockIcon size={18} />
-						</h3>
-						{!isLoggedIn ? (
-							<div style={{ textAlign: "center", padding: "2rem 1rem" }}>
-								<div
-									style={{
-										color: "rgba(250, 204, 144, 0.8)",
-										fontSize: "1.1rem",
-										margin: "0 0 0.5rem 0",
-										display: "flex",
-										alignItems: "center",
-										justifyContent: "center",
-										gap: "8px",
-									}}
-								>
-									<LockIcon size={20} /> Chat history is locked
-								</div>
-								<p style={{ color: "rgba(250, 204, 144, 0.6)", fontSize: "0.9rem", margin: 0 }}>
-									Please log in to access your saved conversations
-								</p>
-							</div>
-						) : chatHistory.length === 0 ? (
-							<p style={{ textAlign: "center", color: "rgba(248, 220, 204, 0.6)" }}>
-								No saved chats yet. Start a conversation to create history!
-							</p>
-						) : (
-							<div className="history-list">
-								{chatHistory.map((chat) => (
-									<div key={chat.id} className="history-item">
-										<div className="history-preview" onClick={() => loadChat(chat.id)}>
-											<div className="history-text">{chat.preview}</div>
-											<div className="history-date">
-												{new Date(chat.timestamp).toLocaleDateString()}{" "}
-												{new Date(chat.timestamp).toLocaleTimeString([], {
-													hour: "2-digit",
-													minute: "2-digit",
-												})}
-											</div>
-										</div>
-										<button
-											className="history-delete"
-											onClick={() => deleteChat(chat.id)}
-											aria-label="Delete chat"
-										>
-											<TrashIcon size={16} />
-										</button>
-									</div>
-								))}
-							</div>
-						)}
-						<div className="recommender-cta">
-							<button onClick={() => setStep("greeting")}>Back</button>
-						</div>
-					</div>
-				)}
-
-				{step === "stats" && (
-					<div className="recommender-stats">
-						<h3 style={{ margin: "0 0 12px 0", fontSize: "16px", display: "flex", alignItems: "center", gap: "8px" }}>
-							Your Kafelot Stats <ChartBarIcon size={18} />
-						</h3>
-						<KafelotStats stats={stats} />
-						<KafelotUsage stats={stats} />
-						<div className="recommender-cta">
-							<button onClick={() => setStep("greeting")}>Back</button>
-						</div>
-					</div>
-				)}
-			</div>
-		</div>
-	);
-
+	const allowance = allowanceRemaining === null ? null : allowanceRemaining > 0
+		? `${allowanceRemaining.toFixed(2)} RON left this month`
+		: `Monthly allowance used${allowanceResetAt ? ` · Resets ${new Date(allowanceResetAt).toLocaleDateString()}` : ""}`;
 	return (
 		<>
 			<button
 				className={`recommender-launcher ${open ? "active" : ""}`}
 				aria-expanded={open}
 				aria-controls="recommender-window"
-				onClick={() => setOpen((v) => !v)}
-				title="Kafelot - Your coffee pilot explorer"
+				aria-label="Open Kafelot"
+				aria-haspopup="dialog"
+				onClick={openWindow}
+				title="Open Kafelot"
 			>
 				<BrandLiquidIcon size={22} />
 			</button>
-			{mounted ? createPortal(dock, document.body) : null}
-			{mediaLightbox && (
-				<div className="chat-media-lightbox-backdrop" onClick={() => setMediaLightbox(null)} role="presentation">
-					<div
-						className="chat-media-lightbox-dialog"
-						onClick={(e) => e.stopPropagation()}
-						onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setMediaLightbox(null); } }}
-						role="dialog"
-						aria-modal="true"
-						aria-label={mediaLightbox.title || "Media preview"}
-						tabIndex={-1}
-					>
-						<button
-							type="button"
-							className="chat-media-lightbox-close"
-							onClick={() => setMediaLightbox(null)}
-							aria-label="Close preview"
-							autoFocus
-						>
-							<XIcon size={18} />
-						</button>
-						<div className="chat-media-lightbox-content">
-							{mediaLightbox.type === "image" ? (
-								<img
-									src={mediaLightbox.src}
-									alt={mediaLightbox.title || "Preview"}
-									className="chat-media-lightbox-image"
-								/>
-							) : (
-								<iframe
-									srcDoc={mediaLightbox.src}
-									className="chat-media-lightbox-iframe"
-									title={mediaLightbox.title || "3D preview"}
-									sandbox="allow-scripts"
-									loading="lazy"
-								/>
-							)}
+			{open && createPortal(
+				<KafelotWindow view={step} onNavigate={navigate} online={smarterAIAvailable}
+					overlayOpen={popupOpen || !!mediaLightbox} onNew={startNewChat} onClose={closeWindow}>
+					<CapsuleFinder view={step === "finder" || step === "popular" ? step : null}
+						products={allProducts} stock={stockData} add={handleAdd} openFinder={() => setStep("finder")} />
+					{step === "chat" && <>
+						<KafelotTranscript key={activeHelperMode} messages={visibleMessages} busy={isTyping} chemistry={chemistryMode}
+							stock={stockData} add={handleAdd} preview={setMediaLightbox}
+							canEdit={!isTyping && tierCanEditPrompt(userSubscription)} edit={editMessage}
+							suggest={(prompt) => {
+								setChatInput((text) => text.trim() ? `${text.trim()} ${prompt}` : prompt);
+								textareaRef.current?.focus({ preventScroll: true });
+							}}>
+							{isTyping && <ModelLoadingBar modelKey={activeModel} state={modelLoad} compact />}
+							{balanceGate && <AiBalanceExhausted gate={balanceGate} />}
+						</KafelotTranscript>
+						<div className="kf-bottom">
+							<KafelotComposer inputRef={textareaRef} value={chatInput} setValue={setChatInput}
+								files={chatImages} maxFiles={hasVisionAccess ? maxImagesPerPrompt : 0}
+								fileHint={visionUploadPolicyHint} onFiles={handleVisionFileSelection}
+								removeFile={(index) => setChatImages((prev) => prev.filter((_, i) => i !== index))}
+								editing={editingMessageIdx !== null} cancelEdit={() => {
+									editingMessageIdxRef.current = null;
+									setEditingMessageIdx(null);
+									setChatInput("");
+									textareaRef.current?.focus();
+								}}
+								busy={isTyping} chemistry={chemistryMode} canUseMolecules={hasMoleculeHelperAccess}
+								switchMode={switchHelperMode} thinking={thinkingEnabledForActiveHelper}
+								model={MODEL_LABEL_BY_KEY[chatImages.length ? selectedVisionModel : selectedModel]}
+								openSettings={() => setStep("settings")} submit={handleChatSubmit}
+								stop={() => { cancelRequest(); setSendingModel(null); }} />
+							<div className="kf-meta">
+								{allowance && <button onClick={() => setStep("settings")}>{allowance}</button>}
+								<span>Kafelot can make mistakes. <a href="/kafelot-privacy" target="_blank" rel="noopener noreferrer">Privacy</a></span>
+							</div>
+							{walletBalance !== null && walletBalance < 0 && <div className="kf-meta kf-danger">
+								Wallet {walletBalance.toFixed(2)} RON · <a href={buildPageHref("account")}>Top up in your account</a>
+							</div>}
 						</div>
-					</div>
-				</div>
+					</>}
+					{step === "history" && <>
+						{isLoggedIn && historyState !== "ready" && <div className="kf-meta" role="status">
+							{historyState === "loading" ? "Loading saved chats…" : <>
+								{historyState === "load-error" ? "Couldn’t load your saved chats." : "Changes haven’t been saved."}
+								<button onClick={retryHistory}>Retry</button>
+							</>}
+						</div>}
+						<KafelotHistory loggedIn={isLoggedIn} chats={chatHistory}
+							load={loadChat} remove={deleteChat} openStats={() => setStep("stats")} />
+					</>}
+					{step === "stats" && isLoggedIn && <div className="kf-scroll kf-stats">
+						<KafelotStats stats={stats} />
+						<KafelotUsage stats={stats} />
+					</div>}
+					{step === "settings" && <div className="kf-scroll kf-settings">
+						<div className="kf-line"><strong>{subscriptionTierLabel}{isLoggedIn && " plan"}</strong>{allowance}</div>
+						<label>Text model
+							<select value={selectedModel} onChange={(event) => setSelectedModelIntent(event.target.value as TextModelKey)}>
+								{allowedTextModels.map((key) => <option key={key} value={key}>{MODEL_LABEL_BY_KEY[key]}</option>)}
+							</select>
+						</label>
+						<ModelLoadingBar modelKey={activeModel} state={modelLoad} compact />
+						<label>Vision model
+							<select disabled={!hasVisionAccess} value={selectedVisionModel}
+								onChange={(event) => setSelectedVisionModelIntent(event.target.value as VisionModelKey)}>
+								{(hasVisionAccess ? allowedVisionModels : [VISION_MODEL_2B] as const).map((key) =>
+									<option key={key} value={key}>{MODEL_LABEL_BY_KEY[key]}</option>)}
+							</select>
+						</label>
+						<p>{visionUploadPolicyHint}</p>
+						<label className="kf-line">Thinking · {chemistryMode ? "Molecule" : "Coffee"} Helper
+							<input type="checkbox" checked={thinkingEnabledForActiveHelper}
+								disabled={!thinkingEligibleModel} onChange={toggleThinkingForActiveHelper} />
+						</label>
+						<p>{thinkingEligibleModel ? "Use /think or /no_think to override this for one message." : "Thinking is unavailable on this plan."}</p>
+						{chemistryMode && <fieldset>
+							<legend>Molecule display</legend>
+							<div className="kf-chips">
+								{(["text", "2d", "3d", "both"] as const).map((mode) => (
+									<button key={mode} aria-pressed={visualizationMode === mode} onClick={() => setVisualizationMode(mode)}>
+										{{ text: "Text only", "2d": "2D structure", "3d": "3D model", both: "Both" }[mode]}
+									</button>
+								))}
+							</div>
+						</fieldset>}
+						<div className="kf-settings-links">
+							{allowedAudioModels.length > 0 && <p>Also included: {allowedAudioModels.map((key) => MODEL_LABEL_BY_KEY[key]).join(", ")}
+								{hasOmniAccess && `, ${MODEL_LABEL_BY_KEY[OMNI_MODEL_2B]}`}</p>}
+							<a href={buildPageHref("playground")} target="_blank" rel="noopener noreferrer">Spectre Playground ↗</a>
+							<a href="/kafelot-privacy" target="_blank" rel="noopener noreferrer">Your privacy &amp; Kafelot ↗</a>
+						</div>
+					</div>}
+				</KafelotWindow>, document.body,
+			)}
+			{mediaLightbox && createPortal(
+				<dialog ref={(dialog) => { if (dialog && !dialog.open) dialog.showModal(); }}
+					className="kf-preview" aria-label={mediaLightbox.title || "Media preview"}
+					onClose={() => setMediaLightbox(null)}
+					onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }}>
+					<form method="dialog"><button className="kf-icon" aria-label="Close preview"><XIcon size={20} /></button></form>
+					{mediaLightbox.type === "image" ? (
+						<img src={mediaLightbox.src} alt={mediaLightbox.title || "Preview"} />
+					) : <iframe srcDoc={mediaLightbox.src} title={mediaLightbox.title || "3D preview"} sandbox="allow-scripts" />}
+				</dialog>, document.body,
 			)}
 			{selectedProduct && (
 				<AddCapsulesPopup
@@ -3603,4 +1768,4 @@ export default React.memo(function CoffeeRecommender() {
 			)}
 		</>
 	);
-});
+}

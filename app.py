@@ -778,6 +778,12 @@ async def _build_coffee_text_response(
     selected_text_model = (text_model or TEXT_MODEL_MINILM).strip()
     selected_text_tag = _text_model_tag(selected_text_model, bool(enable_thinking))
     context_facts = [fact for fact, _score in rows[:5]]
+    # Give the model the same choices as the popup. Generic retrieval facts
+    # can refer to other ranges and their numbers are not sleeve quantities.
+    candidates = _capsule_candidates(message)
+    if candidates:
+        choices = "; ".join(f"{p['name']}: {p['description']}" for p in candidates)
+        context_facts.insert(0, f"Capsules shown to the shopper: {choices}")
 
     # Buffered chat has no way to surface a 429 usefully: the browser already
     # renders this payload shape. So when every llama.cpp slot is busy we wait a
@@ -988,7 +994,7 @@ async def chat(request: Request):
                 response = str((vision_result or {}).get("text") or "I could not analyse this image.")
                 model_used = str((vision_result or {}).get("model_used") or selected_vision_tag)
 
-            products = [] if mode == "chemistry" else _recommend_products(message or response)
+            products = [] if mode == "chemistry" else _recommend_products(message or response, response)
 
             return json_response({
                 "status": "success",
@@ -1023,7 +1029,7 @@ async def chat(request: Request):
                 enable_thinking=enable_thinking,
             )
 
-        products = _recommend_products(message)
+        products = [] if mode == "chemistry" else _recommend_products(message, response)
 
         payload = {
             "status": "success",
@@ -1211,7 +1217,15 @@ def _build_nlp_response(message: str, rows: list) -> str:
     return result
 
 
-def _recommend_products(message: str) -> list:
+def _recommend_products(message: str, answer: str) -> list:
+    """Show the capsules named in the reply first, in reading order."""
+    candidates = _capsule_candidates(message)
+    text = answer.casefold()
+    mentioned = [p for p in candidates if p["name"].casefold() in text]
+    return sorted(mentioned, key=lambda p: text.index(p["name"].casefold())) or candidates
+
+
+def _capsule_candidates(message: str) -> list:
     """Return product recommendations based on keywords in the message."""
     msg = message.lower()
     if "intense" in msg or "strong" in msg:
