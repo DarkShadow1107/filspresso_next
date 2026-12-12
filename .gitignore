@@ -22,6 +22,7 @@ node_modules
 .deprecated/
 deprecated/
 /build
+java-invoice-service/target/
 
 # misc
 .DS_Store

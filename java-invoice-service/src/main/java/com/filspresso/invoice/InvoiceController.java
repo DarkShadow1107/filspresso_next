@@ -460,6 +460,12 @@ public class InvoiceController {
             if (exchangeTax.compareTo(BigDecimal.ZERO) > 0) {
                 addTotalLine(totals, "Conversion tax (" + req.conversionFeePercent().setScale(2, RoundingMode.HALF_UP).toPlainString() + "%)", money(exchangeTax, req.baseCurrencyCode()), false);
             }
+            // Consumer subscription prices are gross. Show the VAT contained in the
+            // RON equivalent rather than adding a second charge on top of it.
+            BigDecimal vatIncluded = totalBeforeVat
+                    .multiply(VAT_RATE)
+                    .divide(BigDecimal.ONE.add(VAT_RATE), 2, RoundingMode.HALF_UP);
+            addTotalLine(totals, "VAT (21%) included", money(vatIncluded, req.baseCurrencyCode()), false);
             addTotalLine(totals, "RON equivalent", money(totalBeforeVat, req.baseCurrencyCode()), false);
             addTotalLine(totals, "Paid total", money(chargedTotal, req.currencyCode()), true);
         } else {
