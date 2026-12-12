@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
-import { PLAYGROUND_SELECTABLE_MODEL_KEYS, VISION_MODEL_2B, AUDIO_MODEL_2B, OMNI_MODEL_2B, MODEL_CONTEXT_TOKENS, MODEL_LABEL_BY_KEY, contextLevelsForModel, formatContextTokens, isPlaygroundModelKey, isSelectablePlaygroundModelKey, isTextModelKey, isVisionModelKey, isAudioModelKey, tierCanUseThinkingModel, type UserSubscriptionTier } from "@/lib/modelAccess";
+import { PLAYGROUND_SELECTABLE_MODEL_KEYS, VISION_MODEL_2B, AUDIO_MODEL_2B, MODEL_CONTEXT_TOKENS, MODEL_LABEL_BY_KEY, contextLevelsForModel, formatContextTokens, isPlaygroundModelKey, isSelectablePlaygroundModelKey, isTextModelKey, isVisionModelKey, isAudioModelKey, tierCanUseThinkingModel, type UserSubscriptionTier } from "@/lib/modelAccess";
 import { buildPageHref } from "@/lib/pages";
 import { getOrCreateFingerprint } from "@/lib/fingerprint";
 import { useModelPrewarm } from "@/hooks/useModelPrewarm";
@@ -100,7 +100,7 @@ export default function PlaygroundWorkspace({ tier, access }: { tier: UserSubscr
 	const attachments = usePlaygroundSources();
 	const thinkingAllowed = tierCanUseThinkingModel(tier);
 	const model = preferences.model;
-	const canThink = thinkingAllowed && (isTextModelKey(model) || model === OMNI_MODEL_2B);
+	const canThink = thinkingAllowed && isTextModelKey(model);
 	const activeMode = editingFrom !== null ? "chat" : mode;
 	useEffect(() => () => { agentPreparationRef.current?.abort(); void agent.stop(true); }, [agent, conversationId]);
 	useEffect(() => {

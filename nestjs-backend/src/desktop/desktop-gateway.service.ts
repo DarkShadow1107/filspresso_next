@@ -6,7 +6,7 @@ import * as crypto from "crypto";
 import { BillingService } from "../billing/billing.service";
 import { AddonsService } from "../billing/addons.service";
 import { canUseSpectre } from "../billing/tier-allowance";
-import { playgroundModelFile, playgroundModelKeys, isPlaygroundTextModel, supportsPlaygroundThinking } from "./text-models";
+import { playgroundModelFile, playgroundModelKeys, isPlaygroundTextModel } from "./text-models";
 import { fetchBounded } from "../common/utils/httpClient";
 import { AGENT_MAX_BYTES, AGENT_TIMEOUT_MS, agentUsage, validateAgentReply, validateAgentRequest, type AgentReply, type AgentRequest } from "./playground-agent-contract";
 import { desktopModelAccess } from "./desktop-policy";
@@ -115,7 +115,7 @@ export class DesktopGatewayService {
 		try { request = validateAgentRequest(raw, scope); }
 		catch { return { kind: "refused", status: 400, error: "INVALID_AGENT_CONTRACT", message: "Invalid or oversized native agent request." }; }
 		if (!this.agentModels().includes(request.model)) return { kind: "refused", status: 503, error: "AGENT_DISABLED", message: "Agent tools are not enabled for this model. Plain chat remains available." };
-		if (request.thinking_level && request.thinking_level !== "off" && (!supportsPlaygroundThinking(request.model) || !this.tierAllowsThinking(tier)))
+		if (request.thinking_level && request.thinking_level !== "off" && (!isPlaygroundTextModel(request.model) || !this.tierAllowsThinking(tier)))
 			return { kind: "refused", status: 403, error: "THINKING_UNAVAILABLE", message: "Thinking is not available for this model or account." };
 		const requestId = `dsk-${crypto.randomBytes(12).toString("hex")}`;
 		const options = { sessionUuid: request.session_uuid ?? null, modelKey: request.model, scope };
@@ -406,7 +406,7 @@ export class DesktopGatewayService {
 		// than the request -- the same reasoning as the web route.
 		const level = typeof body?.thinking_level === "string" ? body.thinking_level : "default";
 		if (!["off", "default", "low", "medium", "high"].includes(level)) return refusal(400, "INVALID_THINKING_LEVEL", "Choose a valid thinking budget.");
-		const enableThinking = (body?.thinking === true || body?.thinking === "true") && level !== "off" && this.tierAllowsThinking(tier) && supportsPlaygroundThinking(modelKey);
+		const enableThinking = (body?.thinking === true || body?.thinking === "true") && level !== "off" && this.tierAllowsThinking(tier) && isPlaygroundTextModel(modelKey);
 
 		// An explicit AbortController rather than AbortSignal.timeout, to match how every
 		// other service in this backend bounds its outbound calls (and to satisfy the

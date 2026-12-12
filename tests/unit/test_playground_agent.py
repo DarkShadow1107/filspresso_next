@@ -340,38 +340,6 @@ def test_explicitly_enabled_media_models_reach_bounded_agent_transport(client, m
     assert tanka_stub.residency.in_flight == {}
 
 
-def test_omni_thinking_reaches_agent_and_large_context_chat(client, monkeypatch, tanka_stub):
-    import app as module
-    monkeypatch.setattr(module, "AI_SERVICE_KEY", "fixture-key")
-    monkeypatch.setenv("PLAYGROUND_AGENT_MODEL_FILES", module.OMNI_MODEL_2B)
-    measured = []
-    levels = []
-
-    async def count(model, messages, thinking_enabled=False, **kwargs):
-        measured.append((model, thinking_enabled))
-        return 140_000
-
-    async def complete(*args, **kwargs):
-        levels.append(kwargs.get("thinking_level"))
-        return FIXTURE["native"]
-
-    monkeypatch.setattr(tanka_stub, "count_input_tokens", count, raising=False)
-    monkeypatch.setattr(tanka_stub, "native_agent_completion", complete, raising=False)
-    options = {"text_model": module.OMNI_MODEL_2B, "input_context_tokens": 262_144, "thinking_level": "high"}
-    headers = {"x-ai-service-key": "fixture-key"}
-    response = client.post("/api/playground/agent/turn", json={**FIXTURE["request"], **options}, headers=headers)
-    assert response.status_code == 200 and levels == ["high"]
-    for level, enabled in [("high", True), ("off", False)]:
-        body = {**options, "message": "Hello", "enable_thinking": True, "thinking_level": level}
-        response = client.post("/api/chat/stream", json=body, headers=headers)
-        assert response.status_code == 200
-        assert tanka_stub.calls[-1][0] == "stream_text"
-        assert tanka_stub.calls[-1][2]["thinking_enabled"] is enabled
-        if enabled:
-            assert tanka_stub.calls[-1][2]["thinking_level"] == level
-    assert measured == [(module.OMNI_MODEL_2B, enabled) for enabled in (True, True, False)]
-
-
 def paired_request():
     request = deepcopy(FIXTURE["request"])
     request["history"] = [{"text": "Observed earlier tool result.",
