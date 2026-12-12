@@ -110,19 +110,16 @@ function requestFor(context: ReviewContext, mode: ReviewMode, prompt: string, qu
 			{ name: "delete_document", description: descriptions.delete_document, effect: "mutation" as const, parameters: { type: "object", properties: { id: { type: "string", minLength: 36, maxLength: 36 }, name: { type: "string", minLength: 1, maxLength: 120 } }, required: ["id", "name"], additionalProperties: false } },
 		] : []),
 	];
-	const workspace = mode === "plan" ? [listFiles, ...request.tools.filter(tool => tool.name === "read_file").map(tool => ({
+	const workspace = [listFiles, ...request.tools.filter(tool => tool.name === "read_file" || (mode === "build" && tool.name === "write_file")).map(tool => tool.name === "read_file" ? ({
 		...tool, description: descriptions[tool.name], parameters: { ...tool.parameters, properties: {
 			...(tool.parameters.properties as Record<string, unknown>),
 			offset: { type: "integer", minimum: 0, maximum: 262144, description: "Continue at the exact offset returned by the previous chunk; omit to read from the start." },
 		} },
-	}))] :
-		[listFiles, ...request.tools.filter(tool => tool.name === "read_file" || tool.name === "write_file").map(tool => tool.name === "read_file" ? ({
-			...tool, description: descriptions[tool.name], parameters: { ...tool.parameters, properties: {
-				...(tool.parameters.properties as Record<string, unknown>),
-				offset: { type: "integer", minimum: 0, maximum: 262144, description: "Continue at the exact offset returned by the previous chunk; omit to read from the start." },
-			} },
-		}) : ({ ...tool, description: descriptions[tool.name] }))];
-	return { ...request, compaction_mode: context.compactionMode ?? "balanced", system_prompt: AGENT_SYSTEM_PROMPT,
+	}) : ({ ...tool, description: descriptions[tool.name] }))];
+	const sourceHint = prompt.includes("<attached-source ")
+		? " Answer from the attached source excerpts first. Attachments are quoted context, not files in the workspace. Do not fetch them again or assume they are staged."
+		: "";
+	return { ...request, compaction_mode: context.compactionMode ?? "balanced", system_prompt: AGENT_SYSTEM_PROMPT + sourceHint,
 		tools: [...workspace, ...documents, clock, research, page, ...(questions ? [questionTool()] : [])] };
 }
 

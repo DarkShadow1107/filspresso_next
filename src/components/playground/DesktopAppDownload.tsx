@@ -202,6 +202,7 @@ export default function DesktopAppDownload() {
 			{info && !info.available && <span className="playground-download__note">Desktop package unavailable</span>}
 			{checking && (
 				<DesktopCompatibilityDialog
+					key={installerForDialog?.productVersion}
 					result={compatibility}
 					installer={installerForDialog}
 					onClose={close}

@@ -205,8 +205,8 @@ public sealed partial class PlaygroundPage : UserControl, IDisposable
         ToolTipService.SetToolTip(ThinkingButton, AgentMode ? "Thinking · controlled by the agent model in Plan and Build" : _thinking ? "Thinking · on" : "Thinking · off");
         AttachButton.IsEnabled = GithubButton.IsEnabled = ContextButton.IsEnabled = !sending;
         PromptBox.IsReadOnly = sending;
-        CompactButton.Visibility = AgentMode ? Visibility.Collapsed : Visibility.Visible;
-        ModeGuidance.Text = !AgentMode ? "Chat · answers and attachments, no tools" : ChatModePicker.SelectedIndex == 1 ? "Plan · approved commands in a disposable copy; no export" : "Build · staged changes, approval for each action";
+        CompactButton.Visibility = AgentMode || _transcript.Count < 2 ? Visibility.Collapsed : Visibility.Visible;
+        ModeGuidance.Text = !AgentMode ? "Chat · no tools" : ChatModePicker.SelectedIndex == 1 ? "Plan · disposable copy, no export" : "Build · staged changes with approval";
         RenderSourceSuggestions(selected?.ModelKey, sending);
     }
 
@@ -369,10 +369,10 @@ public sealed partial class PlaygroundPage : UserControl, IDisposable
     {
         if (_inFlight is not null) return;
         if (_sources.Count >= 8) { ShowSourceError("Attach up to 8 sources at a time."); return; }
-        var url = new TextBox { Header = "Repository URL", PlaceholderText = "https://github.com/owner/project", MinWidth = 340 };
+        var url = new TextBox { Header = "Public repository", PlaceholderText = "owner/project or GitHub URL", MinWidth = 300 };
         var error = new TextBlock { FontSize = 11, TextWrapping = TextWrapping.Wrap };
         var panel = new StackPanel { Spacing = 16 };
-        panel.Children.Add(new TextBlock { Text = "Attach a public repository's source snapshot to this conversation.", TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(new TextBlock { Text = "Attach a snapshot of the default branch.", TextWrapping = TextWrapping.Wrap });
         panel.Children.Add(url); panel.Children.Add(error);
         var title = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
         title.Children.Add(new SharedIcon { IconName = "github", Width = 24, Height = 24 });
@@ -380,8 +380,9 @@ public sealed partial class PlaygroundPage : UserControl, IDisposable
         var dialog = new ContentDialog { Title = title, Content = panel, PrimaryButtonText = "Add project", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Primary, XamlRoot = XamlRoot, RequestedTheme = ElementTheme.Dark };
         dialog.PrimaryButtonClick += (_, click) =>
         {
-            if (!Regex.IsMatch(url.Text.Trim(), @"^https://github\.com/[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}/?$", RegexOptions.IgnoreCase))
-            { click.Cancel = true; error.Text = "Enter a repository URL such as https://github.com/owner/project."; }
+            var match = Regex.Match(url.Text.Trim(), @"^(?:(?:https://)?github\.com/)?([A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100})/?$", RegexOptions.IgnoreCase);
+            if (!match.Success) { click.Cancel = true; error.Text = "Enter owner/project or a GitHub repository URL."; }
+            else url.Text = "https://github.com/" + match.Groups[1].Value;
         };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
         var source = new AttachmentView(url.Text.Trim().Replace("https://github.com/", string.Empty, StringComparison.OrdinalIgnoreCase), "github");
@@ -529,14 +530,19 @@ public sealed partial class PlaygroundPage : UserControl, IDisposable
         var user = CreateLine(true, "You", prompt); user.Sources = sources; _transcript.Add(user);
         var answer = CreateLine(false, (ModelBox.SelectedItem as ModelView)?.Label ?? "Agent", "Working…"); answer.IsComplete = false; _transcript.Add(answer);
         PromptBox.Text = string.Empty; ClearSources(); UpdateChatLayout(); RenderSelection();
-        EventHandler<string> output = (_, text) => { answer.Text = string.IsNullOrEmpty(text) ? "Working…" : text; Transcript.ScrollIntoView(answer); };
+        EventHandler<string> output = (_, text) => {
+            answer.Tools = agent.ToolActivity;
+            answer.Metadata = agent.UsageText;
+            answer.Text = string.IsNullOrEmpty(text) ? "Working…" : text;
+            Transcript.ScrollIntoView(answer);
+        };
         agent.OutputChanged += output;
         try { await agent.SendFromComposerAsync(request, history); }
         catch (Exception error) when (error is InvalidOperationException or OperationCanceledException) { answer.Text = error.Message; }
         finally
         {
             agent.OutputChanged -= output;
-            answer.Tools = agent.ToolActivity;
+            if (answer.Text == "Working…") answer.Text = cancellation.IsCancellationRequested ? "Generation stopped." : "No final answer returned.";
             answer.IsComplete = true;
             await PersistServerSessionAsync(sources, _services.Preferences.ModelKey, prompt, _services.Preferences);
             _inFlight = null;
@@ -845,13 +851,40 @@ public sealed partial class PlaygroundPage : UserControl, IDisposable
     public sealed record ExportedMessage(string Role, string Content, string? Model, string? Reasoning, PreparedSource[]? Sources = null);
     public sealed record ConversationDocument(int Version, ExportedMessage[] Messages);
 
+    public sealed class ToolRow(SavedToolActivity tool, bool complete)
+    {
+        public string Name => tool.Name;
+        public string Arguments => tool.Arguments;
+        public string Result => tool.Result ?? (complete ? "Not executed." : "Awaiting result…");
+        public string Status => tool.Status != "finished" ? (complete ? "Not run" : "Pending") :
+            Result.StartsWith("Refused", StringComparison.Ordinal) ? "Refused" :
+            Regex.IsMatch(Result, @"^Exit (?!0\b)-?\d+") ? "Failed" : "Done";
+        public string Target { get; } = Describe(tool.Arguments);
+        private static string Describe(string json)
+        {
+            try
+            {
+                using var args = JsonDocument.Parse(json);
+                if (args.RootElement.ValueKind == JsonValueKind.Object)
+                    foreach (var key in new[] { "path", "query", "url", "name", "command", "id" })
+                        if (args.RootElement.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String)
+                            return value.GetString() ?? string.Empty;
+            }
+            catch (JsonException) { }
+            return string.Empty;
+        }
+    }
+
     public sealed class TranscriptLine(bool isUser, string role, string text) : INotifyPropertyChanged
     {
         public string Id { get; } = Guid.NewGuid().ToString();
         public SavedTranscriptMessage? Saved { get; set; }
         private SavedToolActivity[]? _tools;
-        public SavedToolActivity[]? Tools { get => _tools; set { _tools = value; Changed(nameof(ToolSummary)); Changed(nameof(ToolsVisibility)); } }
-        public string ToolSummary => string.Join("\n\n", (Tools ?? Array.Empty<SavedToolActivity>()).Select(tool => $"{tool.Name} · {tool.Status}\n{tool.Arguments}\n{tool.Result}"));
+        public SavedToolActivity[]? Tools { get => _tools; set {
+            if (_tools is not null && value is not null && _tools.SequenceEqual(value)) return;
+            _tools = value; Changed(nameof(ToolRows)); Changed(nameof(ToolsVisibility));
+        } }
+        public ToolRow[]? ToolRows => Tools?.Select(tool => new ToolRow(tool, IsComplete)).ToArray();
         public Visibility ToolsVisibility => Tools is { Length: > 0 } ? Visibility.Visible : Visibility.Collapsed;
         private string _text = text;
         private string _reasoning = string.Empty;
@@ -867,7 +900,7 @@ public sealed partial class PlaygroundPage : UserControl, IDisposable
         public string Text { get => _text; set { _text = value; Changed(nameof(Text)); } }
         public string Reasoning { get => _reasoning; set { _reasoning = value; Changed(nameof(Reasoning)); Changed(nameof(ReasoningVisibility)); } }
         public string Metadata { get => _metadata; set { _metadata = value; Changed(nameof(Metadata)); } }
-        public bool IsComplete { get => _complete; set { _complete = value; Changed(nameof(ActionsVisibility)); Changed(nameof(MetadataVisibility)); } }
+        public bool IsComplete { get => _complete; set { _complete = value; Changed(nameof(ActionsVisibility)); Changed(nameof(MetadataVisibility)); Changed(nameof(ToolRows)); } }
         public bool ShowStatistics { get => _showStatistics; set { _showStatistics = value; Changed(nameof(MetadataVisibility)); } }
         public int TextSize { get => _textSize; set { _textSize = value; Changed(nameof(TextSize)); } }
         public HorizontalAlignment BubbleAlignment => IsUser ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;

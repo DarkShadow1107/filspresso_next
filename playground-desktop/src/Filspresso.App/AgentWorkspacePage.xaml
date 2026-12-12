@@ -3,16 +3,16 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="using:Filspresso.App">
     <Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="8">
-        <StackPanel Spacing="8">
-            <Button Content="Project files…" Click="OnWorkspaceOptions" Style="{StaticResource QuietButtonStyle}" HorizontalAlignment="Left" ToolTipService.ToolTip="Import and export project files" />
-            <TextBlock x:Name="Status" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" FontSize="11" Foreground="{StaticResource FilspressoMuted}" />
-            <TextBlock x:Name="Error" TextWrapping="Wrap" AutomationProperties.LiveSetting="Assertive" Foreground="{StaticResource FilspressoAccent}" FontSize="12" />
-        </StackPanel>
+        <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" ColumnSpacing="12">
+            <Button Content="Workspace" Click="OnWorkspaceOptions" Style="{StaticResource QuietButtonStyle}" ToolTipService.ToolTip="Setup, project files and changes" />
+            <TextBlock Grid.Column="1" VerticalAlignment="Center" x:Name="Status" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" FontSize="11" Foreground="{StaticResource FilspressoMuted}" />
+            <TextBlock Grid.Row="1" Grid.ColumnSpan="2" x:Name="Error" TextWrapping="Wrap" AutomationProperties.LiveSetting="Assertive" Foreground="{StaticResource FilspressoAccent}" FontSize="12" />
+        </Grid>
         <ContentDialog x:Name="WorkspaceDialog" Title="Workspace" CloseButtonText="Done" DefaultButton="Close">
             <ScrollViewer MaxHeight="520"><StackPanel Spacing="14" MinWidth="400">
             <TextBlock Text="Your original folder is never edited automatically. Import a project and review changes before exporting them." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource FilspressoMuted}" />
             <Button x:Name="CheckButton" Visibility="Collapsed" Content="Check model availability" Click="OnCheck" Style="{StaticResource QuietButtonStyle}" HorizontalAlignment="Left" />
-            <Expander x:Name="WorkspaceSetup" Visibility="Collapsed" Header="Workspace setup" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+            <Expander x:Name="WorkspaceSetup" Header="Workspace setup" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
                 <StackPanel Spacing="12">
                     <TextBlock x:Name="SystemCheck" TextWrapping="Wrap" FontSize="12" />
                     <TextBlock Text="Execution isolation · fixed while active" FontSize="11" Foreground="{StaticResource FilspressoMuted}" />
@@ -47,19 +47,19 @@
         </ContentDialog>
             <Border x:Name="QuestionBorder" Grid.Row="1" Visibility="Collapsed" BorderBrush="{StaticResource FilspressoBorder}" BorderThickness="1" CornerRadius="14" Padding="16">
                 <StackPanel Spacing="12">
-                    <TextBlock Text="The agent has questions" FontSize="20" />
+                    <TextBlock Text="A few questions" FontSize="15" />
                     <TextBlock Text="Your answers clarify the request. They never approve file changes or commands." TextWrapping="Wrap" FontSize="12" />
-                    <StackPanel x:Name="QuestionFields" Spacing="14" />
+                    <ScrollViewer MaxHeight="180"><StackPanel x:Name="QuestionFields" Spacing="14" /></ScrollViewer>
                     <StackPanel Orientation="Horizontal" Spacing="12">
                         <Button Content="Submit answers" Click="OnAnswer" Style="{StaticResource QuietButtonStyle}" />
                         <Button Content="Dismiss and stop" Click="OnDismiss" Style="{StaticResource QuietButtonStyle}" />
                     </StackPanel>
                 </StackPanel>
             </Border>
-            <Border x:Name="ApprovalBorder" Grid.Row="2" Visibility="Collapsed" BorderBrush="{StaticResource FilspressoBorder}" BorderThickness="1" CornerRadius="14" Padding="16">
-                <StackPanel Spacing="12">
-                    <TextBlock Text="Allow this action?" FontSize="20" />
-                    <TextBlock x:Name="ApprovalText" TextWrapping="Wrap" IsTextSelectionEnabled="True" FontFamily="Consolas" FontSize="12" />
+            <Border x:Name="ApprovalBorder" Grid.Row="2" Visibility="Collapsed" BorderBrush="{StaticResource FilspressoBorder}" BorderThickness="1" CornerRadius="10" Padding="12">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="Allow this action?" FontSize="14" />
+                    <ScrollViewer MaxHeight="140"><TextBlock x:Name="ApprovalText" TextWrapping="Wrap" IsTextSelectionEnabled="True" FontFamily="Consolas" FontSize="12" /></ScrollViewer>
                     <StackPanel Orientation="Horizontal" Spacing="12">
                         <Button Content="Allow once" Click="OnApprove" Style="{StaticResource QuietButtonStyle}" />
                         <Button Content="Deny" Click="OnDeny" Style="{StaticResource QuietButtonStyle}" />

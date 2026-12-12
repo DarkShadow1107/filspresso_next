@@ -31,11 +31,10 @@
         </Border>
         <Grid Grid.Column="1" RowDefinitions="Auto,*">
             <InfoBar x:Name="StateBar" Grid.Row="0" IsOpen="False" IsClosable="False" Margin="28,8" />
-            <Grid x:Name="ChatLayout" Grid.Row="1" RowDefinitions="Auto,*,Auto,Auto,Auto" MaxWidth="1120" Margin="28,16,28,8" VerticalAlignment="Center" HorizontalAlignment="Stretch" RowSpacing="8">
-                <StackPanel x:Name="WelcomePanel" Grid.Row="0" HorizontalAlignment="Center" Margin="0,0,0,32" Spacing="10">
-                    <local:SharedIcon IconName="model" Width="30" Height="30" Margin="0,0,0,10" />
-                    <TextBlock Text="Hello there" FontSize="34" HorizontalAlignment="Center" />
-                    <TextBlock Text="What would you like to explore?" FontSize="14" Foreground="{StaticResource FilspressoMuted}" HorizontalAlignment="Center" />
+            <Grid x:Name="ChatLayout" Grid.Row="1" RowDefinitions="Auto,*,Auto,Auto,Auto" MaxWidth="900" Margin="24,10,24,8" VerticalAlignment="Center" HorizontalAlignment="Stretch" RowSpacing="6">
+                <StackPanel x:Name="WelcomePanel" Grid.Row="0" HorizontalAlignment="Center" Margin="0,0,0,22" Spacing="8">
+                    <local:SharedIcon IconName="model" Width="26" Height="26" HorizontalAlignment="Center" />
+                    <TextBlock Text="What can I help with?" FontSize="26" HorizontalAlignment="Center" />
                 </StackPanel>
                 <ListView x:Name="Transcript" Grid.Row="1" SelectionMode="None" Visibility="Collapsed" Margin="0,0,0,12" IsTabStop="False">
                     <ListView.ItemContainerStyle>
@@ -43,11 +42,31 @@
                     </ListView.ItemContainerStyle>
                     <ListView.ItemTemplate>
                         <DataTemplate>
-                            <StackPanel Spacing="10" HorizontalAlignment="Stretch" Padding="4,8">
+                            <StackPanel Spacing="4" HorizontalAlignment="Stretch" Padding="4,2">
                                 <Border Background="{Binding BubbleBrush}" CornerRadius="14" Padding="14,10" HorizontalAlignment="{Binding BubbleAlignment}">
                                     <StackPanel Spacing="10">
                                         <Expander Header="Thinking" Visibility="{Binding ReasoningVisibility}" HorizontalAlignment="Stretch"><TextBlock Text="{Binding Reasoning}" TextWrapping="Wrap" IsTextSelectionEnabled="True" FontSize="12" Foreground="{StaticResource FilspressoMuted}" /></Expander>
-                                        <Expander Header="Tool activity" Visibility="{Binding ToolsVisibility}" HorizontalAlignment="Stretch"><TextBlock Text="{Binding ToolSummary}" TextWrapping="Wrap" IsTextSelectionEnabled="True" FontSize="12" Foreground="{StaticResource FilspressoMuted}" /></Expander>
+                                        <ItemsControl ItemsSource="{Binding ToolRows}" Visibility="{Binding ToolsVisibility}">
+                                            <ItemsControl.ItemTemplate><DataTemplate>
+                                                <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Margin="0,1" Padding="10,4">
+                                                    <Expander.Header>
+                                                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                                                            <TextBlock Text="{Binding Name}" FontFamily="Consolas" FontSize="12" />
+                                                            <TextBlock Grid.Column="1" Text="{Binding Target}" FontSize="11" Foreground="{StaticResource FilspressoMuted}" TextTrimming="CharacterEllipsis" />
+                                                            <TextBlock Grid.Column="2" Text="{Binding Status}" FontSize="11" Foreground="{StaticResource FilspressoAccent}" />
+                                                        </Grid>
+                                                    </Expander.Header>
+                                                    <ScrollViewer MaxHeight="240">
+                                                        <StackPanel Spacing="6">
+                                                            <TextBlock Text="Arguments" FontSize="11" Foreground="{StaticResource FilspressoMuted}" />
+                                                            <TextBlock Text="{Binding Arguments}" FontFamily="Consolas" TextWrapping="Wrap" IsTextSelectionEnabled="True" FontSize="12" />
+                                                            <TextBlock Text="Result" FontSize="11" Foreground="{StaticResource FilspressoMuted}" />
+                                                            <TextBlock Text="{Binding Result}" FontFamily="Consolas" TextWrapping="Wrap" IsTextSelectionEnabled="True" FontSize="12" />
+                                                        </StackPanel>
+                                                    </ScrollViewer>
+                                                </Expander>
+                                            </DataTemplate></ItemsControl.ItemTemplate>
+                                        </ItemsControl>
                                         <local:MessageContent Text="{Binding Text}" TextSize="{Binding TextSize}" />
                                         <TextBlock Text="{Binding SourceNames}" Foreground="{StaticResource FilspressoMuted}" FontSize="10" TextWrapping="Wrap" />
                                     </StackPanel>
@@ -67,7 +86,7 @@
                     </ListView.ItemTemplate>
                 </ListView>
                 <ContentControl x:Name="AgentHost" Grid.Row="2" Visibility="Collapsed" HorizontalContentAlignment="Stretch" />
-                <Border Grid.Row="3" x:Name="PromptPanel" Background="{StaticResource FilspressoSurface}" BorderBrush="{StaticResource FilspressoBorder}" BorderThickness="1" CornerRadius="20" Padding="16,10">
+                <Border Grid.Row="3" x:Name="PromptPanel" Background="{StaticResource FilspressoSurface}" BorderBrush="{StaticResource FilspressoBorder}" BorderThickness="1" CornerRadius="16" Padding="12,8">
                     <Border.Resources>
                         <SolidColorBrush x:Key="TextControlBackground" Color="Transparent" />
                         <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent" />
@@ -76,9 +95,8 @@
                         <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="Transparent" />
                         <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="Transparent" />
                     </Border.Resources>
-                    <Grid RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="12">
+                    <Grid RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="4">
                         <StackPanel Spacing="8">
-                        <local:ChoicePicker x:Name="ChatModePicker" Options="Chat|Plan|Build" SelectedIndex="0" SelectionChanged="OnChatModeChanged" AutomationProperties.Name="Playground mode" HorizontalAlignment="Left" />
                         <Grid x:Name="EditingPanel" Visibility="Collapsed" ColumnDefinitions="*,Auto">
                             <TextBlock Text="Editing prompt. Sending replaces its response and later messages." TextWrapping="Wrap" FontSize="11" Foreground="{StaticResource FilspressoAccent}" />
                             <Button Grid.Column="1" Content="Cancel edit" Click="OnCancelEdit" Style="{StaticResource QuietButtonStyle}" />
@@ -86,7 +104,7 @@
                         </StackPanel>
                         <StackPanel Grid.Row="1">
                             <StackPanel Spacing="8">
-                            <ItemsControl x:Name="SourcesList">
+                            <ScrollViewer MaxHeight="140"><ItemsControl x:Name="SourcesList">
                                 <ItemsControl.ItemTemplate><DataTemplate>
                                     <Border Background="{StaticResource FilspressoSubtleSurface}" BorderBrush="{StaticResource FilspressoBorder}" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,0,0,7">
                                         <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="9">
@@ -96,12 +114,12 @@
                                         </Grid>
                                     </Border>
                                 </DataTemplate></ItemsControl.ItemTemplate>
-                            </ItemsControl>
+                            </ItemsControl></ScrollViewer>
                             <StackPanel x:Name="SuggestionsPanel" Spacing="6" />
                             </StackPanel>
                         </StackPanel>
                         <TextBox x:Name="PromptBox" Grid.Row="2" Style="{StaticResource ComposerTextBoxStyle}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="56" MaxHeight="200" MaxLength="8000" PlaceholderText="Ask anything, or switch to Plan / Build…" AutomationProperties.Name="Message" TextChanged="OnPromptChanged" KeyDown="OnPromptKeyDown" />
-                        <Grid Grid.Row="3" ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto,Auto" ColumnSpacing="10">
+                        <Grid Grid.Row="3" ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto,Auto" ColumnSpacing="6">
                             <Button x:Name="AttachButton" Width="34" Height="34" CornerRadius="17" Background="#39302C" BorderThickness="0" Padding="0" AutomationProperties.Name="Attach files" ToolTipService.ToolTip="Import files"><local:SharedIcon IconName="plus" />
                                 <Button.Flyout><MenuFlyout>
                                     <MenuFlyoutItem Text="Images" Tag=".png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff" Click="OnAttachFiles"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8B9;" /></MenuFlyoutItem.Icon></MenuFlyoutItem>
@@ -126,7 +144,7 @@
                                 </MenuFlyout></Button.Flyout>
                             </Button>
                             <ToggleButton x:Name="ThinkingButton" Grid.Column="4" Padding="8,4" Click="OnThinkingChanged" VerticalAlignment="Center" AutomationProperties.Name="Thinking mode" ToolTipService.ToolTip="Thinking mode"><local:SharedIcon IconName="brain" Width="18" Height="18" /></ToggleButton>
-                            <local:ChoicePicker x:Name="CompactionPicker" Grid.Column="3" Options="Permissive · 85%|Balanced · 65%|Aggressive · 45%" HorizontalAlignment="Left" SelectionChanged="OnCompactionChanged" AutomationProperties.Name="Compaction mode" />
+                            <local:ChoicePicker x:Name="ChatModePicker" Grid.Column="3" Options="Chat|Plan|Build" SelectedIndex="0" SelectionChanged="OnChatModeChanged" AutomationProperties.Name="Playground mode" HorizontalAlignment="Left" />
                             <local:ChoicePicker x:Name="ModelBox" Grid.Column="5" MaxWidth="200" SelectionChanged="OnModelChanged" DisplayMemberPath="Label" FontSize="11" VerticalAlignment="Center" AutomationProperties.Name="Model" />
                             <Grid Grid.Column="6">
                                 <Button x:Name="SendButton" Width="36" Height="36" Padding="0" CornerRadius="18" Click="OnSend" IsEnabled="False" Background="{StaticResource FilspressoAccent}" Foreground="{StaticResource FilspressoAccentText}" AutomationProperties.Name="Send message"><local:SharedIcon IconName="send" Tone="dark" /></Button>
@@ -135,14 +153,21 @@
                         </Grid>
                     </Grid>
                 </Border>
-                <StackPanel Grid.Row="4" Spacing="5" Margin="0,4,0,8">
-                    <TextBlock x:Name="ModeGuidance" Text="Chat · answers and attachments, no tools" HorizontalAlignment="Center" FontSize="11" Foreground="{StaticResource FilspressoMuted}" />
-                    <TextBlock x:Name="ContextHint" Text="Context is measured before generation · Balanced compaction at 65%" HorizontalAlignment="Center" FontSize="10" Foreground="{StaticResource FilspressoMuted}" />
+                <StackPanel Grid.Row="4" Spacing="3" Margin="0,0,0,4">
+                    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+                        <TextBlock x:Name="ModeGuidance" Text="Chat · no tools" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" FontSize="11" Foreground="{StaticResource FilspressoMuted}" />
+                        <Button Grid.Column="1" x:Name="CompactButton" Content="Compact next send" Click="OnCompactNext" Style="{StaticResource QuietButtonStyle}" />
+                        <Button Grid.Column="2" Content="Context &amp; usage" Style="{StaticResource QuietButtonStyle}">
+                            <Button.Flyout><Flyout><StackPanel MaxWidth="320" Spacing="10">
+                                <TextBlock x:Name="ContextHint" Text="Context is measured before generation" TextWrapping="Wrap" FontSize="12" />
+                                <local:ChoicePicker x:Name="CompactionPicker" Options="Permissive · 85%|Balanced · 65%|Aggressive · 45%" HorizontalAlignment="Left" SelectionChanged="OnCompactionChanged" AutomationProperties.Name="Compaction mode" />
+                                <TextBlock x:Name="BalanceHint" TextWrapping="Wrap" FontSize="12" />
+                                <TextBlock x:Name="PriceHint" FontSize="11" Foreground="{StaticResource FilspressoMuted}" TextWrapping="Wrap" />
+                            </StackPanel></Flyout></Button.Flyout>
+                        </Button>
+                    </Grid>
                     <TextBlock x:Name="SessionResumeHint" TextWrapping="Wrap" TextAlignment="Center" FontSize="10" Foreground="{StaticResource FilspressoMuted}" />
-                    <Button x:Name="CompactButton" Content="Compact next send" Click="OnCompactNext" HorizontalAlignment="Center" Style="{StaticResource QuietButtonStyle}" />
                     <Expander x:Name="ContextSummaryPanel" Header="Context checkpoint" Visibility="Collapsed" HorizontalAlignment="Stretch"><TextBlock x:Name="ContextSummary" TextWrapping="Wrap" IsTextSelectionEnabled="True" FontSize="11" /></Expander>
-                    <TextBlock x:Name="BalanceHint" Text="Direct model access · 128K context" HorizontalAlignment="Center" FontSize="10" Foreground="{StaticResource FilspressoMuted}" />
-                    <TextBlock x:Name="PriceHint" HorizontalAlignment="Center" FontSize="10" Foreground="{StaticResource FilspressoMuted}" TextWrapping="Wrap" TextAlignment="Center" />
                 </StackPanel>
             </Grid>
             <ScrollViewer x:Name="PricesPanel" Grid.Row="1" Visibility="Collapsed">

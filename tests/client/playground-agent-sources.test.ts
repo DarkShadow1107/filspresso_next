@@ -44,3 +44,13 @@ test("a full-length prompt does not pretend to include source context", () => {
 	assert.equal(result.canIncludeSource, false);
 	assert.ok(result.projectedCharacters <= AGENT_MESSAGE_LIMIT);
 });
+
+test("long inventories and READMEs leave room for actual code", () => {
+	const paths = Array.from({ length: 300 }, (_, i) => `source/tree/${"nested/".repeat(12)}${i}.ts`);
+	const docs = Array.from({ length: 15 }, (_, i) => `--- examples/${i}/README.md ---\n${"x".repeat(5000)}`);
+	const text = `Project file list:\n${paths.join("\n")}\n--- README.md ---\n${"x".repeat(30000)}\n${docs.join("\n")}\n--- src/index.ts ---\nexport const answer = 42;`;
+	const result = projectAgentMessage("Explain the project", [{ name: "demo", kind: "github", text }]);
+	assert.ok(result.message.includes("export const answer = 42;"));
+	assert.ok(result.message.endsWith("</attached-source>"));
+	assert.ok(result.projectedCharacters <= AGENT_MESSAGE_LIMIT);
+});

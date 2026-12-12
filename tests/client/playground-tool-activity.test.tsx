@@ -25,3 +25,14 @@ test("unexecuted tool proposals are labeled rather than presented as completed a
 	assert.match(html, /Proposed · not run/);
 	assert.match(html, /This proposal was not executed/);
 });
+
+test("the collapsed row distinguishes a refused call from an unsuccessful exit and escapes its target", () => {
+	for (const [result, status] of [["Refused · 301 ms\nDenied", "Refused"], ["Exit 1 · 301 ms\nMissing", "Failed"]]) {
+		const html = renderToStaticMarkup(<LlamaToolActivity tool={{
+			id: "read", name: "read_file", arguments: '{"path":"<script>"}', status: "finished", result,
+		}} />);
+		const row = html.split("</summary>")[0];
+		assert.ok(row.includes(status) && row.includes("301 ms"));
+		assert.ok(row.includes("&lt;script&gt;") && !row.includes("Finished"));
+	}
+});

@@ -1,34 +1,53 @@
 "use client";
 
+import { useState } from "react";
 import WorkspaceIcon from "./WorkspaceIcon";
 import type { SavedToolActivity } from "@/lib/playgroundSessions";
 
 /** React adaptation of llama.cpp's MIT-licensed CollapsibleContentBlock and
  * ChatMessageAgenticContent (ggml-org/llama.cpp, 25eec6f32). The native Svelte
  * components cannot be mounted directly in the Next/React tree. */
-export default function LlamaToolActivity({ tool }: { tool: SavedToolActivity }) {
+function ToolPayload({ label, text }: { label: string; text: string }) {
+	const [copy, setCopy] = useState("Copy");
+	let formatted = text;
+	try { formatted = JSON.stringify(JSON.parse(text), null, 2); } catch { /* Plain output. */ }
+	return <>
+		<div className="pgw-tool-label">{label}
+			<button type="button" onClick={async () => {
+				try { await navigator.clipboard.writeText(text); setCopy("Copied"); }
+				catch { setCopy("Copy failed"); }
+				window.setTimeout(() => setCopy("Copy"), 1800);
+			}} aria-label={`${copy} ${label.toLowerCase()}`}><WorkspaceIcon name={copy === "Copied" ? "check" : "copy"} width={12} />{copy}</button>
+		</div>
+		<pre tabIndex={0}>{formatted}</pre>
+	</>;
+}
+
+export default function LlamaToolActivity({ tool, pending }: { tool: SavedToolActivity; pending?: string }) {
 	const name = tool.name === "research_web" ? "Web Search & Read" : tool.name.replaceAll("_", " ").replace(/\b\w/g, letter => letter.toUpperCase());
-	const status = tool.status === "finished" ? "Finished" : "Proposed · not run";
-	let args = tool.arguments;
-	try { args = JSON.stringify(JSON.parse(args), null, 2); } catch { /* Preserve the original inert text. */ }
-	let result = tool.result;
-	if (result) {
-		const split = result.indexOf("\n");
-		const prefix = split >= 0 ? `${result.slice(0, split)}\n` : "";
-		const payload = split >= 0 ? result.slice(split + 1) : result;
-		try { result = `${prefix}${JSON.stringify(JSON.parse(payload), null, 2)}`; } catch { /* Non-JSON output remains unchanged. */ }
-	}
+	const receipt = /^(Refused|Exit (-?\d+))(?: · (\d+) ms)?(?: · output clipped)?(?:\n|$)/.exec(tool.result ?? "");
+	const status = tool.status === "proposed" ? pending || "Proposed · not run"
+		: receipt?.[1] === "Refused" ? "Refused" : receipt?.[2] && receipt[2] !== "0" ? "Failed" : "Finished";
+	const result = tool.result?.slice(receipt?.[0].length ?? 0);
+	let target = "";
+	try {
+		const args = JSON.parse(tool.arguments);
+		target = ["path", "query", "url", "name", "command", "id"].map(key => args?.[key]).find(value => typeof value === "string") ?? "";
+	} catch { /* Keep malformed saved arguments inspectable. */ }
 	return <details className="pgw-tool-activity">
-		<summary aria-label={`${name}: ${status}`}>
-			<span className="pgw-tool-title">
-				<WorkspaceIcon name={tool.name.includes("web") || tool.name === "fetch_page" ? "search" : "settings"} width={16} />
-				<strong>{name}</strong><em data-status={tool.status}>{status}</em>
-			</span>
-			<span className="pgw-tool-chevron" aria-hidden="true">⌄</span>
+		<summary aria-label={`${name}: ${status}${target ? ` · ${target.slice(0, 100)}` : ""}`} data-state={status}>
+			<span className="pgw-tool-chevron" aria-hidden="true" />
+			<WorkspaceIcon name={tool.name.includes("web") || tool.name === "fetch_page" ? "search" : tool.name.includes("file") ? "file" : "settings"} width={14} />
+			<strong>{name}</strong>
+			<span className="pgw-tool-target" title={target}>{target}</span>
+			{receipt?.[3] && <small>{receipt[3]} ms</small>}
+			<em>{status}</em>
 		</summary>
 		<div className="pgw-tool-content">
-			<p>Arguments</p><pre>{args}</pre>
-			{result ? <><p>Result</p><pre>{result}</pre></> : <p className="pgw-tool-empty">This proposal was not executed.</p>}
+			<code>{tool.name}</code>
+			{receipt && <small>{receipt[0].trim()}</small>}
+			<ToolPayload label="Arguments" text={tool.arguments} />
+			{result ? <ToolPayload label="Result" text={result} /> : <p>{tool.status === "finished" ? "No output." : pending || "This proposal was not executed."}</p>}
 		</div>
 	</details>;
 }

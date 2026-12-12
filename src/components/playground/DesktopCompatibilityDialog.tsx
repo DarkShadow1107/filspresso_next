@@ -32,22 +32,27 @@ const OPERATING_SYSTEM_OPTIONS = [
 function formatBytes(bytes: number): string {
 	const mebibytes = bytes / (1024 * 1024);
 	const rounded = mebibytes >= 10 ? mebibytes.toFixed(1) : mebibytes.toFixed(2);
-	return `${Number(rounded).toLocaleString()} MB (${bytes.toLocaleString()} bytes)`;
+	return `${Number(rounded).toLocaleString()} MB`;
 }
 
-export function DesktopCompatibilityDetails({ result }: { result: DesktopCompatibility | null }) {
+export function DesktopCompatibilityDetails({ result, installer, onRecheck, checking }: {
+	result: DesktopCompatibility | null; installer?: InstallerPublicationInfo | null; onRecheck?: () => void; checking?: boolean;
+}) {
 	return <>
-		<div className="desktop-download-heading"><span className="desktop-app-symbol"><WorkspaceIcon name="display" width={24} /></span><div><span className="desktop-download-eyebrow">Spectre Playground</span><h2 id="desktop-compatibility-title">Make room for your projects</h2><p>Windows desktop · local staged workspaces</p></div></div>
-		<p className="desktop-check-status" role={result?.status === "unsupported" ? "alert" : "status"}>{!result ? "Checking device hints…" : result.status === "unsupported" ? result.message : "Windows x64 required · exact compatibility is checked in the app"}</p>
-		<dl className="desktop-system-facts" aria-label="Browser system check">
-			<div><dt>Browser reports</dt><dd>{result?.osFamily ?? "Checking…"}{result?.architecture === "x64" ? " · x64" : result?.architecture === "other" ? " · not x64" : ""}</dd></div>
-			<div><dt>Windows edition & build</dt><dd>Checked in the app</dd></div>
-		</dl>
-		<details className="desktop-setup-details"><summary>System requirements & device check</summary>
+		<div className="desktop-download-heading">
+			<span className="desktop-app-symbol"><WorkspaceIcon name="display" width={23} /></span>
+			<div><h2 id="desktop-compatibility-title">Spectre Playground</h2>
+				<p>Windows x64 · MSI{installer?.productVersion && ` · v${installer.productVersion}`}{installer?.bytes ? ` · ${formatBytes(installer.bytes)}` : ""}</p>
+			</div>
+		</div>
+		{!result ? <p role="status">Checking device…</p> : result.status === "unsupported" && <p role="alert" className="desktop-download-error">{result.message}</p>}
+		<details className="desktop-setup-details"><summary>System requirements</summary>
+			<p>Browser: {result?.osFamily ?? "Checking…"}{result?.architecture === "x64" ? " · x64" : result?.architecture === "other" ? " · not x64" : ""}. Checked in the app: actual edition/build.
+				{onRecheck && <> <button type="button" className="desktop-recheck" onClick={onRecheck} disabled={checking}>{checking ? "Checking…" : "Recheck"}</button></>}</p>
 			<p><strong>Windows x64, build 19041 or newer.</strong> Windows Home is supported for inspection and opt-in native restricted mode.</p>
-			<p><strong>Windows Sandbox (preferred):</strong> Windows 11 24H2+ Pro, Enterprise or Education, with virtualization and Sandbox enabled. Setup may require admin approval and a restart.</p>
-			<p><strong>Native restricted (opt-in):</strong> AppContainer shares the host kernel and is weaker than a VM. Both modes use staged copies and require command and web approval; commands have no network access.</p>
-			<p className="desktop-download-note">Your browser cannot verify the Windows edition, build or virtualization. Check the actual edition/build in <strong>Instructions → System & updates</strong> and isolation in <strong>Workspace → Workspace setup → Verify</strong>. Browser hints never grant execution access.</p>
+			<p>Windows Sandbox requires Windows 11 24H2+ Pro, Enterprise or Education with virtualization and Sandbox enabled.</p>
+			<p>Native restricted mode shares the host kernel. Both modes require approval for commands and web requests; commands have no network access.</p>
+			<p>Your browser cannot verify isolation. Browser hints never grant execution access.</p>
 		</details>
 	</>;
 }
@@ -60,21 +65,12 @@ export function DesktopCompatibilityDetails({ result }: { result: DesktopCompati
  */
 function DesktopDownloadWarnings({ installer }: { installer: InstallerPublicationInfo | null }) {
 	return <>
-		<p className="desktop-signing-warning"><strong>{installer?.unsigned !== false ? "Unsigned installer · not lifecycle-qualified." : "Install lifecycle not qualified."}</strong>{" "}
-			{installer?.unsigned !== false ? "SmartScreen may warn. Verify the source and checksum; do not bypass warnings you do not trust." : "Verify the package source before running."}</p>
-		<details className="desktop-setup-details"><summary>Package details & checksum</summary>
-		<p className="desktop-download-facts">
-			<strong>Package:</strong>{" "}
-			{installer
-				? <>
-					{installer.productVersion ? <>version <code>{installer.productVersion}</code>, </> : null}
-					{installer.bytes ? <>{formatBytes(installer.bytes)} </> : null}
-					{installer.sha256 ? <>— SHA-256 <code style={{ wordBreak: "break-all" }}>{installer.sha256}</code></> : null}
-					{installer.unsigned ? <> — <strong>not signed</strong></> : null}
-				</>
-				: "not published yet"}
-		</p>
+		<details className="desktop-setup-details"><summary>Verify installer</summary>
+			<p>Compare the downloaded file’s SHA-256 checksum before running it.</p>
+			<code className="desktop-download-facts">{installer?.sha256 || "Checksum unavailable"}</code>
 		</details>
+		<p className="desktop-signing-warning">{installer?.unsigned !== false && <><strong>Unsigned installer.</strong> Windows may show a warning. </>}
+			Install, update and removal haven’t been fully tested.</p>
 	</>;
 }
 
@@ -115,12 +111,11 @@ export default function DesktopCompatibilityDialog({
 	return createPortal(<dialog ref={dialog} className="desktop-compatibility-dialog" aria-labelledby="desktop-compatibility-title"
 		onCancel={(event) => { event.preventDefault(); if (!working) onClose(); }} onClick={(event) => { if (event.target === event.currentTarget && !working) onClose(); }}>
 		<div className="desktop-download-body">
-			<DesktopCompatibilityDetails result={result} />
-			{onRecheck && <button type="button" className="desktop-recheck" onClick={onRecheck} disabled={working || checking}>{checking ? "Checking device…" : "Recheck device"}</button>}
+			<DesktopCompatibilityDetails result={result} installer={installer} onRecheck={onRecheck} checking={working || checking} />
 			<DesktopDownloadWarnings installer={installer} />
 			<div className="desktop-compatibility-acknowledge">
-				<details className="desktop-setup-details"><summary>Downloading for another device?</summary><label>
-					<span>Downloading for <small>(optional, self-reported)</small></span>
+				<details className="desktop-setup-details"><summary>Target device (optional)</summary><label>
+					<span>Operating system</span>
 					<select value={osClaim} onChange={(event) => setOsClaim(event.target.value)} disabled={working}>
 						<option value="">Prefer not to say</option>
 						{OPERATING_SYSTEM_OPTIONS.map((option) => <option key={option} value={option}>{option}</option>)}
@@ -129,16 +124,16 @@ export default function DesktopCompatibilityDialog({
 				<label>
 					<input type="checkbox" checked={acknowledged} disabled={working}
 						onChange={(event) => setAcknowledged(event.target.checked)} />
-					<span>I understand this installer is {installer?.unsigned !== false ? "unsigned and " : ""}not lifecycle-qualified. Record my acknowledgement.</span>
+					<span>I understand and accept these risks.</span>
 				</label>
-				{alreadyAcknowledged ? <p className="desktop-download-note">A previous download of this version is already recorded on your account; a new line is not created.</p> : null}
+				<p className="desktop-download-note">{alreadyAcknowledged ? "Already recorded for this version." : "Your account records this acknowledgement."}</p>
 				{error ? <p className="desktop-download-error" role="alert">{error}</p> : null}
 			</div>
 			</div><div className="desktop-compatibility-actions">
 				<button type="button" onClick={onClose} autoFocus disabled={working}>Cancel</button>
-				<button type="button" disabled={!result || !acknowledged || working || checking}
+				<button type="button" disabled={!installer?.productVersion || !result || !acknowledged || working || checking}
 					onClick={() => onDownload(osClaim)}>
-					{working ? "Recording…" : `Download installer${installer?.productVersion ? ` · ${installer.productVersion}` : ""}`}
+					<WorkspaceIcon name="download" width={15} />{working ? "Starting…" : "Download MSI"}
 				</button>
 			</div>
 	</dialog>, document.body);

@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "productVersion": "0.3.11",
+  "file": "Filspresso.Playground.msi",
+  "bytes": 84095900,
+  "sha256": "b62a3bf4a5fdddd23a829a904f555c96663735217258fb45a5c8ca75e1fb851e",
+  "signature": "NotSigned",
+  "installQualified": false,
+  "publishedAt": "2026-12-12T18:56:25.9884600Z"
+}

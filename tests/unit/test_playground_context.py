@@ -4,6 +4,8 @@ import io
 import zipfile
 
 import pytest
+import httpx
+from models import playground_context
 
 from models.playground_context import (
     ContextError, build_messages, extract_document, github_coordinates,
@@ -79,6 +81,46 @@ def test_project_url_cannot_turn_into_arbitrary_url_fetching(url):
 
 def test_repository_url_and_git_suffix():
     assert github_coordinates("https://github.com/owner/project.git") == ("owner", "project")
+
+
+def test_snapshot_fits_chat_limit_including_headers_and_unicode():
+    text, warnings = read_project_archive(archive({f"repo/{i}.py": "😀" * 25000 for i in range(10)}))
+    assert len(text.encode("utf-16-le")) // 2 <= 240_000
+    assert f"{text.count('--- repo/')} text files" in warnings[0]
+
+
+def test_nested_documentation_does_not_crowd_out_project_sources():
+    entries = {f"demo-HEAD/examples/{i}/README.md": "Example" for i in range(50)}
+    entries.update({"demo-HEAD/README.md": "Overview", "demo-HEAD/src/main.cpp": "int main() {}"})
+    text, _ = read_project_archive(archive(entries))
+    assert text.index("Overview") < text.index("int main() {}") < text.index("Example")
+
+
+async def test_large_repo_reads_bounded_blobs_but_never_stages_an_excerpt(monkeypatch):
+    seen = []
+    def respond(request):
+        seen.append(str(request.url))
+        if request.url.host == "codeload.github.com":
+            return httpx.Response(200, content=b"x" * 65)
+        if request.url.path.endswith("/trees/HEAD"):
+            return httpx.Response(200, json={"tree": [
+                {"path": name, "mode": "100644", "type": "blob", "size": 20, "sha": sha, "url": "https://example.org"}
+                for name, sha in [("README.md", "a" * 40), ("vendor/x", "b" * 40), ("invalid", "../foo")]
+            ]})
+        return httpx.Response(200, content=b"Public project")
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(playground_context, "MAX_FILE_BYTES", 64)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client(transport=httpx.MockTransport(respond), **kwargs))
+    url = "https://github.com/owner/repo.git"
+    result = await playground_context.prepare_github(url)
+    assert "Public project" in result["text"] and "partial" in result["warnings"][0]
+    assert seen == ["https://codeload.github.com/owner/repo/zip/HEAD",
+                    "https://api.github.com/repos/owner/repo/git/trees/HEAD?recursive=1",
+                    "https://api.github.com/repos/owner/repo/git/blobs/" + "a" * 40]
+    with pytest.raises(ContextError, match="20 MB"):
+        await playground_context.prepare_github_project(url)
+    assert len(seen) == 4
 
 
 def test_input_contains_history_and_sources_without_changing_output_budget():

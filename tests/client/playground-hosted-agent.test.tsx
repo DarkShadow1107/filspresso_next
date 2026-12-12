@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { before, test } from "node:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { readFileSync } from "node:fs";
@@ -11,6 +11,9 @@ import { PLAYGROUND_SELECTABLE_MODEL_KEYS } from "../../src/lib/modelAccess";
 import { buildProposalReview } from "../../src/lib/playgroundAgentReview";
 import PlaygroundAgentWorkspace from "../../src/components/playground/PlaygroundAgentWorkspace";
 import { normalizeToolPermissions, permissionForTool } from "../../src/lib/playgroundToolPermissions";
+
+// Keep cold-loading the graph library out of the three-second consent deadline.
+before(async () => { await import("@langchain/langgraph"); });
 
 const context = { model: "lfm3_1_7b_q4_k_m", inputContextTokens: 16_384 };
 const sandboxId = "00000000-0000-4000-8000-000000000042";
@@ -45,7 +48,12 @@ function setup() {
 function waitFor(workspace: HostedAgentWorkspace, predicate: (state: HostedAgentSnapshot) => boolean): Promise<HostedAgentSnapshot> {
 	if (predicate(workspace.getSnapshot())) return Promise.resolve(workspace.getSnapshot());
 	return new Promise((resolve, reject) => {
-		const timer = setTimeout(() => { unsubscribe(); reject(new Error("Expected workspace state was not reached")); }, 3000);
+		const timer = setTimeout(() => {
+			unsubscribe();
+			const { phase, error } = workspace.getSnapshot();
+			void workspace.stop();
+			reject(new Error(`Expected workspace state was not reached (${phase}): ${error}`));
+		}, 3000);
 		const unsubscribe = workspace.subscribe(() => { if (predicate(workspace.getSnapshot())) { clearTimeout(timer); unsubscribe(); resolve(workspace.getSnapshot()); } });
 	});
 }

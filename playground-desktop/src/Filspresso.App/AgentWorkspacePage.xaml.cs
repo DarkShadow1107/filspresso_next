@@ -46,13 +46,8 @@ public sealed partial class AgentWorkspacePage : UserControl, IDisposable
     private bool _nativeFallbackUsed;
     internal event EventHandler? StateChanged;
     internal event EventHandler<string>? OutputChanged;
-    internal SavedToolActivity[] ToolActivity => _conversation?.Snapshot.Events
-        .OfType<AgentEvent.ToolStarting>()
-        .Select(start => {
-            var finished = _conversation.Snapshot.Events.OfType<AgentEvent.ToolFinished>().LastOrDefault(item => item.Invocation.Call.Id == start.Call.Id);
-            return new SavedToolActivity { Id = start.Call.Id, Name = start.Call.Name, Arguments = start.Call.ArgumentsJson,
-                Status = finished is null ? "proposed" : "finished", Result = finished is null ? null : $"Exit {finished.Invocation.Result.ExitCode}\n{finished.Invocation.Result.StandardOutput}\n{finished.Invocation.Result.StandardError}" };
-        }).ToArray() ?? Array.Empty<SavedToolActivity>();
+    internal SavedToolActivity[] ToolActivity { get; private set; } = Array.Empty<SavedToolActivity>();
+    internal string UsageText { get; private set; } = string.Empty;
     internal bool IsBusy => _startingSandbox || _projectBusy || _checking is not null || _conversation?.Snapshot.Busy == true;
     internal bool CanSend => _active && !IsBusy && _conversation?.Snapshot.RequiresReset == false && _transport?.SupportsConversation == true && _transport.SupportsModel(_model ?? string.Empty) &&
         _execution?.Workspace is not null && _execution.ExecutionMode == (_build ? AgentMode.Build : AgentMode.Plan);
@@ -155,24 +150,33 @@ public sealed partial class AgentWorkspacePage : UserControl, IDisposable
         ExecutionStatus.Text = _executionStatus;
         var output = new List<string>();
         if (state.DisplayTruncated) output.Add("Earlier activity display was clipped.");
+        var tools = new List<SavedToolActivity>();
+        UsageText = string.Empty;
         foreach (var item in state.Events)
         {
+            if (item is AgentEvent.ToolStarting start)
+                tools.Add(new SavedToolActivity { Id = start.Call.Id, Name = start.Call.Name, Arguments = start.Call.ArgumentsJson });
+            if (item is AgentEvent.ToolFinished finished)
+            {
+                var call = finished.Invocation;
+                var index = tools.FindLastIndex(tool => tool.Id == call.Call.Id);
+                var status = call.Refused ? "Refused" : $"Exit {call.Result.ExitCode}";
+                if (call.OutputTruncated) status += " · output clipped";
+                if (index >= 0) tools[index] = tools[index] with { Status = "finished",
+                    Result = $"{status}\n{call.Result.StandardOutput}\n{call.Result.StandardError}".TrimEnd() };
+            }
+            if (item is AgentEvent.Finished finish)
+                UsageText = $"{finish.Usage.InputTokens:N0} input · {finish.Usage.OutputTokens:N0} output";
             var value = item switch
             {
-                AgentEvent.UserMessage => string.Empty,
-                AgentEvent.Say say => "Agent\n" + say.Text,
-                AgentEvent.QuestionRequired => "Agent requested clarification · not execution approval",
+                AgentEvent.Say say => say.Text,
                 AgentEvent.QuestionAnswered answer => "Your clarification answers · not consent\n" + AgentQuestionProtocol.ResultJson(answer.Decision),
-                AgentEvent.ApprovalRequired approval => $"Fresh consent requested · {approval.Approval.Call.Name}",
-                AgentEvent.ToolStarting tool => $"Proposed tool · {tool.Call.Name}\n{tool.Call.ArgumentsJson}",
-                AgentEvent.ToolFinished tool => $"Tool result · {tool.Invocation.Call.Name} · exit {tool.Invocation.Result.ExitCode}" +
-                    (tool.Invocation.Refused ? " · refused" : string.Empty) + $"\n{tool.Invocation.Result.StandardOutput}\n{tool.Invocation.Result.StandardError}",
-                AgentEvent.Finished finish => $"Completed · {finish.Usage.InputTokens} input / {finish.Usage.OutputTokens} generated tokens",
                 AgentEvent.Stopped stop => "Stopped · " + stop.Message,
-                _ => "Unknown activity · inert display only",
+                _ => string.Empty,
             };
             if (value.Length > 0) output.Add(value);
         }
+        ToolActivity = tools.ToArray();
         OutputChanged?.Invoke(this, string.Join("\n\n", output));
         RenderQuestion(state.Question);
         ApprovalBorder.Visibility = state.Approval is null ? Visibility.Collapsed : Visibility.Visible;
@@ -263,7 +267,9 @@ public sealed partial class AgentWorkspacePage : UserControl, IDisposable
     {
         if (!CanSend || _conversation is not { } conversation) throw new InvalidOperationException("Check the model and workspace before sending.");
         if (!conversation.ContinueFromTranscript(history)) throw new InvalidOperationException("Agent context needs a fresh workspace or exceeds its limits. Nothing was silently removed.");
-        await conversation.SendAsync(CurrentTurn(prompt)); _ = RefreshBalanceAsync();
+        await conversation.SendAsync(CurrentTurn(prompt));
+        if (ReferenceEquals(_conversation, conversation)) Render();
+        _ = RefreshBalanceAsync();
     }
     private async Task RefreshBalanceAsync() { using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8)); try { await _services.Playground.RefreshAsync(timeout.Token); } catch (Exception) { } }
     public void Stop() { _checking?.Cancel(); _starting?.Cancel(); _conversation?.Stop(); }

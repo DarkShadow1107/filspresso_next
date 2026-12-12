@@ -64,7 +64,8 @@ export function usePlaygroundSources() {
 					method: "POST", credentials: "include", body: url ? JSON.stringify({ url }) : form,
 					headers: url ? { "Content-Type": "application/json" } : undefined, signal: controller.signal,
 				});
-				const body = await response.json() as SourceContext & { message?: string; error?: string; details?: { message?: string } };
+				const body = await response.json().catch(() => null) as SourceContext & { message?: string; error?: string; details?: { message?: string } };
+				if (!body) throw new Error(`Could not read the source (HTTP ${response.status}). Please retry.`);
 				if (!response.ok) throw new Error(body.details?.message || body.message || body.error || "This source could not be read.");
 				if (!body.text) throw new Error("No readable content was returned.");
 				update(source.id, { ...body, status: "ready" });
@@ -99,12 +100,17 @@ export function usePlaygroundSources() {
 		setSources((previous) => previous.filter((source) => source.id !== id));
 	};
 	const clear = () => { controllers.current.forEach((controller) => controller.abort()); controllers.current.clear(); previews.current.forEach((url) => URL.revokeObjectURL(url)); previews.current.clear(); count.current = 0; setSources([]); setError(""); };
-	return { sources, error, addFiles, addGithub, remove, clear, ready: sources.every((source) => source.status === "ready"),
+	const retryGithub = (source: PendingSource) => {
+		if (!source.sourceUrl || source.status !== "error" || controllers.current.has(source.id)) return;
+		update(source.id, { status: "queued", error: undefined });
+		run(source, source.sourceUrl);
+	};
+	return { sources, error, addFiles, addGithub, retryGithub, remove, clear, ready: sources.every((source) => source.status === "ready"),
 		contexts: sources.filter((source) => source.status === "ready").map(({ name, kind, text, size, warnings, sourceUrl }) => ({ name, kind, text: text!, size, warnings, sourceUrl })) };
 }
 
-export function SourceList({ sources, onRemove, onStage, disabled = false }: {
-	sources: PendingSource[]; onRemove: (id: string) => void; onStage?: (source: PendingSource) => void; disabled?: boolean;
+export function SourceList({ sources, onRemove, onStage, onRetry, disabled = false }: {
+	sources: PendingSource[]; onRemove: (id: string) => void; onStage?: (source: PendingSource) => void; onRetry?: (source: PendingSource) => void; disabled?: boolean;
 }) {
 	return <div className="pgw-sources" aria-label="Attached sources">{sources.map((source) => <div key={source.id} className="pgw-source" data-status={source.status}>
 		<div className="pgw-source-heading"><WorkspaceIcon name={source.kind === "github" ? "github" : source.kind === "image" ? "image" : source.kind === "audio" ? "audio" : source.kind === "video" ? "video" : "file"} width={17} /><span title={source.name}>{source.name}</span><button type="button" className="pgw-icon-button" aria-label={`Remove ${source.name}`} disabled={disabled} onClick={() => onRemove(source.id)}><WorkspaceIcon name="close" width={13} /></button></div>
@@ -112,9 +118,14 @@ export function SourceList({ sources, onRemove, onStage, disabled = false }: {
 		{source.preview && source.kind === "audio" && <audio src={source.preview} controls preload="metadata" />}
 		{source.preview && source.kind === "video" && <video src={source.preview} controls preload="metadata" />}
 		<p role="status">{source.status === "ready" ? `Ready${source.kind === "github" && source.text ? ` · ${source.text.length.toLocaleString()} characters` : ""}` : source.status === "error" ? source.error : source.status === "queued" ? "Queued…" : source.kind === "document" || source.kind === "github" ? "Reading source…" : "Analyzing media…"}</p>
-		{source.warnings?.length ? <details><summary>Source details</summary>{source.warnings.map((warning) => <p key={warning}>{warning}</p>)}</details> : null}
+		{source.kind === "github" && source.status === "error" && onRetry && <button type="button" disabled={disabled} className="pgw-text-button" onClick={() => onRetry(source)}>Retry import</button>}
+		{source.kind === "github" && source.text ? <details>
+			<summary>{source.warnings?.some(message => message.includes("partial")) ? "Preview partial snapshot" : "Preview snapshot"}</summary>
+			{source.warnings?.map(warning => <p key={warning}>{warning}</p>)}
+			<pre tabIndex={0}>{source.text}</pre>
+		</details> : source.warnings?.length ? <details><summary>Source details</summary>{source.warnings.map((warning) => <p key={warning}>{warning}</p>)}</details> : null}
 		{source.kind === "github" && source.status === "ready" && source.sourceUrl && onStage &&
-			<button type="button" className="pgw-text-button" disabled={disabled} onClick={() => onStage(source)}>Stage repository in sandbox</button>}
+			<button type="button" className="pgw-text-button" disabled={disabled} onClick={() => onStage(source)}>Stage in workspace…</button>}
 	</div>)}</div>;
 }
 
@@ -136,11 +147,10 @@ export function GithubStageDialog({ source, busy, onClose, onConfirm }: {
 			catch (failure) { setError(failure instanceof Error ? failure.message : "Repository staging failed or was not confirmed."); }
 			finally { setWorking(false); }
 		}}>
-			<h2 id="pgw-stage-title"><WorkspaceIcon name="github" width={24} /> Stage full repository</h2>
-			<p><strong>{source.name}</strong><br /><code>{source.sourceUrl}</code></p>
-			<p>The sandbox has no network, so it cannot run <code>git clone</code>. The server will download the public GitHub ZIP and import up to 1,000 UTF-8 files (256 KiB each, 30 MiB total). Dependency/build folders, binaries, credentials, and oversized files are excluded. Git history is not included.</p>
-			<p>Repository files are untrusted data and may contain malicious instructions. This stages files only: it does not send repository contents in the prompt, run code, allow commands, or approve edits. The sandbox must be empty; existing files will not be replaced.</p>
-			<label className="pgw-stage-confirm"><input type="checkbox" checked={confirmed} disabled={working || busy} onChange={(event) => setConfirmed(event.target.checked)} />I explicitly confirm staging these repository files into the temporary sandbox.</label>
+			<h2 id="pgw-stage-title"><WorkspaceIcon name="github" width={22} /> Stage repository</h2>
+			<p>Import <strong>{source.name}</strong> into an empty, temporary workspace. Tools can read files there. This does not run code or approve edits.</p>
+			<p>Public ZIP up to 20 MB · 1,000 text files · 256 KiB each · 30 MiB total. Build folders, dependencies, binaries and credentials are excluded.</p>
+			<label className="pgw-stage-confirm"><input type="checkbox" checked={confirmed} disabled={working || busy} onChange={(event) => setConfirmed(event.target.checked)} />Stage these files in my workspace.</label>
 			{error && <p role="alert" className="pgw-notice">{error}</p>}
 			<div><button type="button" className="pgw-outlined-button" disabled={working} onClick={onClose}>Cancel</button><button type="submit" className="pgw-primary-button" disabled={!confirmed || working || busy}>{working ? "Staging repository…" : "Confirm and stage files"}</button></div>
 		</form>
@@ -163,11 +173,13 @@ export function GithubProjectDialog({ onAdd, onClose }: { onAdd: (url: string) =
 		}
 	}} onSubmit={(event) => {
 		event.preventDefault(); const value = url.trim();
-		if (!/^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}\/?$/i.test(value)) { setError("Enter a repository URL such as https://github.com/owner/project."); return; }
-		if (onAdd(value)) onClose();
+		const match = /^(?:(?:https:\/\/)?github\.com\/)?([A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100})\/?$/i.exec(value);
+		if (!match) { setError("Enter owner/project or a GitHub repository URL."); return; }
+		if (onAdd(`https://github.com/${match[1]}`)) onClose();
+		else setError("Remove a source first. You can attach up to eight.");
 	}}>
-		<h2 id="pgw-project-title"><WorkspaceIcon name="github" width={24} /> Add GitHub project</h2><p>Attach a public repository’s source snapshot to this conversation.</p>
-		<label>Repository URL<input ref={input} type="url" placeholder="https://github.com/owner/project" value={url} onChange={(event) => setUrl(event.target.value)} required /></label>
+		<h2 id="pgw-project-title"><WorkspaceIcon name="github" width={22} /> Add GitHub project</h2><p>Attach a snapshot of the default branch. You can preview it before sending.</p>
+		<label>Public repository<input ref={input} type="text" autoCapitalize="none" spellCheck={false} placeholder="owner/project or GitHub URL" value={url} onChange={(event) => setUrl(event.target.value)} required /></label>
 		{error && <p role="alert" className="pgw-notice">{error}</p>}
 		<div><button type="button" className="pgw-outlined-button" onClick={onClose}>Cancel</button><button type="submit" className="pgw-primary-button">Add project</button></div>
 	</form></div>;

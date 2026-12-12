@@ -41,7 +41,7 @@ def respond(route):
     body = request.post_data_json if request.post_data else None
     requests.append((request.method, path, body))
     if path == "agent/capabilities":
-        data = {"version": 1, "models": ["lfm2_5_230m_q4_k_m"], "protocol": "native-v1", "executesTools": False,
+        data = {"version": 1, "models": ["lfm3_1_7b_q4_k_m"], "protocol": "native-v1", "executesTools": False,
                 "interactionProtocols": ["question-v1"], "conversationProtocol": "completed-turns-v1"}
     elif path == "agent/actions/capabilities":
         data = {"version": 1, "enabled": True, "protocol": "actions-v1", "location": "hosted-docker"}

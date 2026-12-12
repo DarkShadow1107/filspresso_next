@@ -686,6 +686,7 @@ class TankaModel:
         base_url = self._resolve_model_base_url(model_name)
         template_payload = {
             "model": model, "messages": messages if tools is None else self._with_server_date(messages), "add_generation_prompt": True,
+            "chat_template_kwargs": {"enable_thinking": thinking_enabled},
             "reasoning": "on" if thinking_enabled else "off",
             **({"tools": tools, "tool_choice": "auto" if tools else "none", "parallel_tool_calls": False} if tools is not None else {}),
         }
@@ -716,6 +717,7 @@ class TankaModel:
         """Native OpenAI-shaped tool calls only; no text/XML/code-block interpretation."""
         from models.playground_agent import MAX_BYTES
         payload = {"model": router_model_id(model_name), "messages": self._with_server_date(messages), "tools": tools,
+                   "chat_template_kwargs": {"enable_thinking": thinking_level != "off"},
                    "tool_choice": "auto" if tools else "none", "parallel_tool_calls": False,
                    "max_tokens": max_tokens, "temperature": temperature, "stream": False, "reasoning": "on" if thinking_level != "off" else "off"}
         if thinking_level != "off":
@@ -788,9 +790,8 @@ class TankaModel:
             # generation reports no token counts at all, so the Playground could not be
             # billed for work it had already done -- the buffered path had exactly this bug.
             "stream_options": {"include_usage": True},
-            # Without this a chat model can spend the whole budget thinking and emit
-            # an empty content stream; `reasoning: off` is the working per-request
-            # switch (chat_template_kwargs.enable_thinking does not work here).
+            # LFM 3 needs the template switch as well as the response parser flag.
+            "chat_template_kwargs": {"enable_thinking": thinking_enabled},
             "reasoning": "on" if thinking_enabled else "off",
         }
         if thinking_enabled:

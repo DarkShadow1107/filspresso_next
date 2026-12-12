@@ -63,37 +63,66 @@ def _archive(data: bytes, max_entry_bytes: int = 8 * 1024 * 1024) -> zipfile.Zip
         raise ContextError("The archive could not be read.") from error
 
 
+def _snapshot_priority(name: str, root_depth: int = 0):
+    path = PurePosixPath(name)
+    root_file = len(path.parts) == root_depth + 1
+    if root_file and path.stem.lower() == "readme":
+        rank = 0
+    elif root_file and path.name in {"package.json", "pyproject.toml", "Cargo.toml", "go.mod", "pom.xml", "CMakeLists.txt"}:
+        rank = 1
+    elif path.suffix.lower() in {".ts", ".tsx", ".js", ".jsx", ".py", ".cs", ".rs", ".go", ".java", ".cpp", ".c", ".kt", ".vue", ".svelte"}:
+        rank = 2 if path.stem in {"index", "main", "app", "lib", "server", "App", "Program"} else 3
+        if not root_file and path.parts[root_depth] not in {"src", "app", "lib", "source"}:
+            rank += 2
+    elif path.name.lower().startswith("readme"):
+        rank = 6
+    else:
+        rank = 7
+    return rank, len(path.parts), name
+
+
+def _snapshot(names: list[str], contents) -> tuple[str, list[str]]:
+    # The chat gateway counts UTF-16 code units, including separators.
+    result = bytearray(("Project file list:\n" + "\n".join(names[:300])[:40_000]).encode("utf-16-le"))
+    included = 0
+    for name, raw in contents:
+        try:
+            if b"\x00" in raw:
+                continue
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            continue
+        if not text.strip():
+            continue
+        header = f"\n\n--- {name} ---\n".encode("utf-16-le")
+        remaining = MAX_TEXT * 2 - len(result) - len(header)
+        if remaining < 4:
+            break
+        result.extend(header)
+        result.extend(text[:40_000].encode("utf-16-le")[:remaining])
+        included += 1
+        if included >= 40 or len(result) >= MAX_TEXT * 2:
+            break
+    if not included:
+        raise ContextError("No readable text files were found in this project.")
+    text = result.decode("utf-16-le", errors="ignore")
+    return text, [f"Project snapshot: {included} text files included from {len(names)} files; dependencies and binaries are excluded."]
+
+
 def read_project_archive(data: bytes) -> tuple[str, list[str]]:
-    warnings: list[str] = []
     with _archive(data) as archive:
         files = [entry for entry in archive.infolist() if not entry.is_dir() and
                  not any(part in SKIP_PARTS or part == ".." for part in PurePosixPath(entry.filename).parts)]
-        # A GitHub zipball wraps everything in a single generated root directory.
-        files.sort(key=lambda entry: (0 if PurePosixPath(entry.filename).name.lower().startswith("readme") else
-                                     1 if PurePosixPath(entry.filename).name in {"package.json", "pyproject.toml", "Cargo.toml", "README.md"} else 2,
-                                     len(PurePosixPath(entry.filename).parts), entry.filename))
-        result = ["Project file list:\n" + "\n".join(entry.filename for entry in files[:300])]
-        included = 0
-        length = len(result[0])
-        for entry in files:
-            if included >= 40 or length >= MAX_TEXT - 1000:
-                break
-            try:
-                raw = archive.read(entry)
-                if b"\x00" in raw[:4096]:
+        # GitHub wraps the repository in a generated top-level folder.
+        root_depth = min((len(PurePosixPath(entry.filename).parts) - 1 for entry in files), default=0)
+        files.sort(key=lambda entry: _snapshot_priority(entry.filename, root_depth))
+        def contents():
+            for entry in files:
+                try:
+                    yield entry.filename, archive.read(entry)
+                except RuntimeError:
                     continue
-                text = raw.decode("utf-8-sig")
-            except (UnicodeDecodeError, RuntimeError):
-                continue
-            if not text.strip():
-                continue
-            block = f"\n--- {entry.filename} ---\n{text[:40_000]}"
-            remaining = MAX_TEXT - length
-            result.append(block[:remaining])
-            length += min(remaining, len(block))
-            included += 1
-        warnings.append(f"Project snapshot: {included} text files included from {len(files)} files; dependencies and binaries are excluded.")
-    return "\n".join(result), warnings
+        return _snapshot([entry.filename for entry in files], contents())
 
 
 def _safe_project_path(value: str) -> bool:
@@ -403,8 +432,8 @@ def github_coordinates(value: str) -> tuple[str, str]:
 async def download_github_archive(value: str) -> tuple[str, str, bytes]:
     owner, repository = github_coordinates(value)
     # Fixed GitHub hosts, no arbitrary URL fetching, redirects or credential forwarding.
-    url = f"https://api.github.com/repos/{owner}/{repository}/zipball"
-    headers = {"User-Agent": "Filspresso-Playground", "Accept": "application/vnd.github+json"}
+    url = f"https://codeload.github.com/{owner}/{repository}/zip/HEAD"
+    headers = {"User-Agent": "Filspresso-Playground"}
     data = bytearray()
     async with httpx.AsyncClient(timeout=45, follow_redirects=False) as client:
         for _ in range(3):
@@ -433,10 +462,57 @@ async def download_github_archive(value: str) -> tuple[str, str, bytes]:
     return owner, repository, bytes(data)
 
 
+async def _large_github_snapshot(owner: str, repository: str) -> tuple[str, list[str]]:
+    """Read a small selection of immutable blobs when the full ZIP exceeds limits."""
+    base = f"https://api.github.com/repos/{owner}/{repository}/git/"
+    async with httpx.AsyncClient(base_url=base, timeout=12, follow_redirects=False,
+                                 headers={"User-Agent": "Filspresso-Playground"}) as client:
+        async def read(endpoint: str, limit: int) -> bytes:
+            async with client.stream("GET", endpoint, headers={"Accept": "application/vnd.github.raw+json"}) as response:
+                if response.status_code in {403, 429}:
+                    raise ContextError("GitHub rate limit reached. Retry later or attach selected files.", 429)
+                if response.status_code != 200:
+                    raise ContextError("GitHub could not provide a smaller snapshot. Attach selected files.", 413)
+                data = bytearray()
+                async for chunk in response.aiter_bytes():
+                    data.extend(chunk)
+                    if len(data) > limit:
+                        raise ContextError("This project is too large to preview. Attach selected files.", 413)
+                return bytes(data)
+
+        tree = json.loads(await read("trees/HEAD?recursive=1", 6 * 1024 * 1024))
+        files = {item["path"]: item["sha"] for item in tree["tree"]
+                 if item["type"] == "blob" and item["mode"] in {"100644", "100755"}
+                 and 0 < item.get("size", 0) <= MAX_PROJECT_FILE_BYTES
+                 and re.fullmatch("[a-f0-9]{40}", item["sha"]) and _safe_project_path(item["path"])
+                 and not SKIP_PARTS.intersection(PurePosixPath(item["path"]).parts)}
+        names = sorted(files, key=_snapshot_priority)
+        # Never follow URLs supplied in the tree. Limit GitHub requests and memory.
+        selected = names[:12]
+        blobs = []
+        for start in range(0, len(selected), 4):
+            blobs.extend(await asyncio.gather(*(read(f"blobs/{files[name]}", MAX_PROJECT_FILE_BYTES)
+                                                for name in selected[start:start + 4])))
+        text, warnings = _snapshot(names, zip(selected, blobs))
+        return text, ["Large repository: only a partial file list and selected files are attached.", *warnings]
+
+
 async def prepare_github(value: str) -> dict:
-    owner, repository, data = await download_github_archive(value)
-    text, warnings = await run_in_threadpool(read_project_archive, bytes(data))
-    return {"name": f"{owner}/{repository}", "kind": "github", "text": text, "sourceUrl": f"https://github.com/{owner}/{repository}", "size": len(data), "warnings": warnings, "usage": []}
+    try:
+        async with asyncio.timeout(80):
+            try:
+                owner, repository, data = await download_github_archive(value)
+                text, warnings = await run_in_threadpool(read_project_archive, data)
+                size = len(data)
+            except ContextError as error:
+                if error.status != 413:
+                    raise
+                owner, repository = github_coordinates(value)
+                text, warnings = await _large_github_snapshot(owner, repository)
+                size = len(text.encode())
+    except (TimeoutError, httpx.RequestError) as error:
+        raise ContextError("Could not connect to GitHub. Retry or upload a project ZIP.", 503) from error
+    return {"name": f"{owner}/{repository}", "kind": "github", "text": text, "sourceUrl": f"https://github.com/{owner}/{repository}", "size": size, "warnings": warnings, "usage": []}
 
 
 async def prepare_github_project(value: str) -> dict:
