@@ -115,8 +115,9 @@ export function getWeatherDescription(code: number): string {
  * Get weather icon based on WMO weather code and day/night
  */
 export function getWeatherIcon(code: number, isDay: boolean = true): string {
-	if (code === 0) return isDay ? "clear-day" : "clear-night";
-	if (code <= 3) return isDay ? "partly-cloudy-day" : "partly-cloudy-night";
+	if (code === 0 || code === 1) return isDay ? "clear-day" : "clear-night";
+	if (code === 2) return isDay ? "partly-cloudy-day" : "partly-cloudy-night";
+	if (code === 3) return "cloudy";
 	if (code <= 48) return "fog";
 	if (code <= 55) return "drizzle";
 	if (code <= 67) return "rain";

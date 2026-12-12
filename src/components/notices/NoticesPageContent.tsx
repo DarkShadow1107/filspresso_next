@@ -1,7 +1,9 @@
 "use client";
 
+import { useState } from "react";
 import { BellIcon } from "@/icons";
-import { useNotices } from "@/hooks/useNotices";
+import { useNotices, type ProductNotice } from "@/hooks/useNotices";
+import NoticeModal from "./NoticeModal";
 
 const date = (value: string) => {
 	const parsed = new Date(value);
@@ -10,6 +12,7 @@ const date = (value: string) => {
 
 export default function NoticesPageContent() {
 	const { notices, error, loading, refresh } = useNotices();
+	const [selected, setSelected] = useState<ProductNotice | null>(null);
 
 	return <main className="notices-page">
 		<header className="notices-page-header">
@@ -24,13 +27,17 @@ export default function NoticesPageContent() {
 		{error && <p role="alert" className="notices-page-error">{error}</p>}
 		{!loading && !error && notices.length === 0 && <p>There are no notices right now.</p>}
 		<ol className="notices-page-list">
-			{notices.map(notice => <li key={notice.id} className="notices-page-card" data-status={notice.status}>
-				<div className="notices-page-card-heading">
-					<h2>{notice.title}</h2>
-					<time dateTime={notice.publishedAt}>{date(notice.publishedAt)}</time>
-				</div>
-				<p>{notice.body}</p>
+			{notices.map(notice => <li key={notice.id}>
+				<button type="button" className="notices-page-card" data-status={notice.status} onClick={() => setSelected(notice)}>
+					<div className="notices-page-card-heading">
+						<h2>{notice.title}</h2>
+						<time dateTime={notice.publishedAt}>{date(notice.publishedAt)}</time>
+					</div>
+					<p>{notice.body}</p>
+					<span className="notices-page-open">Open notice</span>
+				</button>
 			</li>)}
 		</ol>
+		{selected && <NoticeModal notice={selected} onClose={() => setSelected(null)} />}
 	</main>;
 }

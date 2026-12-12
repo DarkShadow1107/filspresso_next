@@ -121,7 +121,11 @@ export class SubscriptionsService {
     if (!this.fx?.supports(code)) throw new BadRequestException({ error: "Unsupported payment currency" });
     const resolved = await this.fx.resolve(code);
     const fee = Number(resolved.feePercent) || 0;
-    const originalAmount = roundHalfUp(amountRon * resolved.rate * (1 + fee / 100), 2);
+    // Same order as the checkout and the orders ledger: convert, round, then
+    // apply the conversion tax to the converted subtotal.
+    const converted = roundHalfUp(amountRon * resolved.rate, 2);
+    const conversionFee = roundHalfUp((converted * fee) / 100, 2);
+    const originalAmount = roundHalfUp(converted + conversionFee, 2);
     if (!(resolved.rate > 0) || !(originalAmount > 0)) throw new ServiceUnavailableException({ error: "FX_UNAVAILABLE" });
     return { originalAmount, originalCurrency: code, exchangeRate: resolved.rate,
       conversionFeePercent: fee, rateSource: resolved.source, rateCapturedAt: new Date().toISOString() };
@@ -302,6 +306,11 @@ export class SubscriptionsService {
     if (tier !== "free" && !["monthly", "annual"].includes(String(billingCycle || ""))) {
       throw new BadRequestException({ error: "Invalid billing cycle" });
     }
+    const hasCardEvidence = cardId != null ||
+      (/^\d{4}$/.test(String(body.cardLastFour ?? "")) && Boolean(String(body.cardType ?? "").trim()));
+    if (tier !== "free" && !hasCardEvidence) {
+      throw new BadRequestException({ error: "A card is required for a paid subscription" });
+    }
     const price = tier === "free" ? 0 : (SUBSCRIPTION_PRICES[tier]?.[billingCycle as string] ?? 0);
     const origin = await this.paymentOrigin(price, body.currencyCode);
     const startDate = new Date().toISOString().split("T")[0];
@@ -409,6 +418,9 @@ export class SubscriptionsService {
         if (!card.rows[0]) throw new BadRequestException({ error: "Card not found" });
         paymentCardLastFour = card.rows[0].card_last_four;
         paymentCardType = card.rows[0].card_type;
+      }
+      if (!useCardId && !/^\d{4}$/.test(String(paymentCardLastFour ?? ""))) {
+        throw new BadRequestException({ error: "A card is required for a paid subscription" });
       }
       const isUpgrade = (TIER_LEVELS[tier] || 0) > (TIER_LEVELS[String(currentSub.subscription_tier)] || 0);
       if (isUpgrade) {

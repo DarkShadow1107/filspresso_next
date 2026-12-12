@@ -1,6 +1,8 @@
 "use client";
 
-import { useNotices } from "@/hooks/useNotices";
+import { useState } from "react";
+import { useNotices, type ProductNotice } from "@/hooks/useNotices";
+import NoticeModal from "../notices/NoticeModal";
 import WorkspaceIcon from "./WorkspaceIcon";
 
 const date = (value: string) => {
@@ -10,6 +12,7 @@ const date = (value: string) => {
 
 export default function PlaygroundNotices() {
 	const { notices, error, loading, refresh } = useNotices();
+	const [selected, setSelected] = useState<ProductNotice | null>(null);
 
 	return <section className="pgw-notices" aria-labelledby="pgw-notices-title">
 		<header className="pgw-notices-heading">
@@ -22,9 +25,12 @@ export default function PlaygroundNotices() {
 		{!loading && !error && notices.length === 0 && <p>There are no notices right now.</p>}
 		<ol className="pgw-notices-list">
 			{notices.map(notice => <li key={notice.id} className="pgw-notice-card" data-status={notice.status}>
-				<div className="pgw-notice-card-heading"><h2>{notice.title}</h2><time dateTime={notice.publishedAt}>{date(notice.publishedAt)}</time></div>
-				<p>{notice.body}</p>
+				<button type="button" className="pgw-notice-open" onClick={() => setSelected(notice)}>
+					<span className="pgw-notice-card-heading"><strong>{notice.title}</strong><time dateTime={notice.publishedAt}>{date(notice.publishedAt)}</time></span>
+					<span className="pgw-notice-body">{notice.body}</span>
+				</button>
 			</li>)}
 		</ol>
+		{selected && <NoticeModal notice={selected} onClose={() => setSelected(null)} />}
 	</section>;
 }

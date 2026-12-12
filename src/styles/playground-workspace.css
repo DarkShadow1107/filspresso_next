@@ -451,12 +451,14 @@ body:has(.pgw) .header_body { background: #100f10; }
 .pgw-notices-heading h1 { display: flex; align-items: center; gap: 13px; margin: 0; font-size: 29px; font-weight: 500; letter-spacing: -0.7px; color: #f2e1d4; }
 .pgw-notices-intro { margin: 0 0 24px; color: #a99b90; font-size: 13px; }
 .pgw-notices-list { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
-.pgw-notice-card { padding: 16px 18px; border: 1px solid #4b3a2e; border-radius: 10px; background: #211b18; color: #cfb49d; }
+.pgw-notice-card { padding: 0; border: 1px solid #4b3a2e; border-radius: 10px; background: #211b18; color: #cfb49d; overflow: hidden; }
 .pgw-notice-card[data-status="complete"] { border-color: #735037; background: #251d18; }
+.pgw-notice-open { all: unset; box-sizing: border-box; display: block; width: 100%; padding: 16px 18px; cursor: pointer; }
+.pgw-notice-open:focus-visible { outline: 2px solid #e4b38a; outline-offset: -3px; }
 .pgw-notice-card-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 14px; }
-.pgw-notice-card h2 { margin: 0; font-size: 15px; font-weight: 600; color: #f2e1d4; }
+.pgw-notice-card-heading strong { font-size: 15px; font-weight: 600; color: #f2e1d4; }
 .pgw-notice-card time { flex: none; color: #8f8075; font-size: 11px; }
-.pgw-notice-card p { margin: 9px 0 0; font-size: 13px; line-height: 1.7; }
+.pgw-notice-body { display: block; margin-top: 9px; font-size: 13px; line-height: 1.7; }
 @media (max-width: 680px) {
 	.pgw-notices-heading h1 { font-size: 23px; }
 	.pgw-notice-card-heading { align-items: flex-start; flex-direction: column; gap: 4px; }

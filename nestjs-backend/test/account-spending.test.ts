@@ -20,8 +20,8 @@ test("account spending includes subscription ledger totals alongside orders", as
 	};
 	const db = { getPool: () => ({ connect: async () => client }) } as unknown as DatabaseService;
 	const service = new OrdersService(db, {} as FxRatesService);
-	const result = await service.getUserSpending(42) as { spending: { orders: number; subscriptions: number; total: number } };
-	assert.deepEqual(result.spending, { orders: 25, subscriptions: 599.99, total: 624.99 });
+	const result = await service.getUserSpending(42) as { spending: { orders: number; subscriptions: number; machines: number; products: number; taxes: number; total: number } };
+	assert.deepEqual(result.spending, { orders: 25, subscriptions: 599.99, machines: 0, products: 0, taxes: 0, total: 624.99 });
 	assert.ok(queries.some(sql => sql.includes("payment_status = 'refunded'")));
 	assert.equal(released, true);
 });

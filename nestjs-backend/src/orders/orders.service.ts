@@ -414,11 +414,18 @@ export class OrdersService {
     const pool = this.db.getPool();
     const client = await pool.connect();
     try {
-      const [ordersRes, currencyRes, subscriptionsRes] = await Promise.all([
-        client.query(`SELECT COALESCE(SUM(total), 0) as orders_total FROM orders WHERE account_id = $1 AND status != 'cancelled'`, [accountId]),
+      const [ordersRes, currencyRes, subscriptionsRes, categoryRes] = await Promise.all([
+        client.query(
+          `SELECT COALESCE(SUM(CASE WHEN exchange_rate > 0 AND charged_total > 0 THEN charged_total / exchange_rate ELSE total END), 0) as orders_total,
+                  COALESCE(SUM(GREATEST(0, (charged_total / NULLIF(exchange_rate, 0)) - total)), 0) as conversion_taxes
+             FROM orders WHERE account_id = $1 AND status != 'cancelled'`,
+          [accountId],
+        ),
         client.query(
           `SELECT UPPER(COALESCE(currency_code,'RON')) as currency_code, COUNT(*)::int as order_count,
-                  COALESCE(SUM(charged_total),0) as charged_total, COALESCE(SUM(total),0) as ron_equivalent_total
+                  COALESCE(SUM(charged_total),0) as charged_total,
+                  COALESCE(SUM(CASE WHEN exchange_rate > 0 AND charged_total > 0 THEN charged_total / exchange_rate ELSE total END),0) as ron_equivalent_total,
+                  COALESCE(SUM(GREATEST(0, (charged_total / NULLIF(exchange_rate, 0)) - total)),0) as conversion_taxes_ron
            FROM orders WHERE account_id = $1 AND status != 'cancelled'
            GROUP BY UPPER(COALESCE(currency_code,'RON')) ORDER BY ron_equivalent_total DESC`,
           [accountId],
@@ -430,17 +437,29 @@ export class OrdersService {
              FROM subscription_payments WHERE account_id = $1`,
           [accountId],
         ),
+        client.query(
+          `SELECT
+             COALESCE(SUM(CASE WHEN oi.product_id LIKE 'pack-%' OR oi.product_id LIKE 'forfait-%' THEN oi.total_price ELSE 0 END), 0) AS machines,
+             COALESCE(SUM(CASE WHEN oi.product_id NOT LIKE 'pack-%' AND oi.product_id NOT LIKE 'forfait-%' THEN oi.total_price ELSE 0 END), 0) AS products
+           FROM order_items oi JOIN orders o ON o.id = oi.order_id
+           WHERE o.account_id = $1 AND o.status != 'cancelled'`,
+          [accountId],
+        ),
       ]);
       const ordersTotal = Number(ordersRes.rows[0]?.orders_total) || 0;
       const subscriptionsTotal = Number(subscriptionsRes.rows[0]?.subscription_total) || 0;
+      const taxes = Number(ordersRes.rows[0]?.conversion_taxes) || 0;
+      const machines = Number(categoryRes.rows[0]?.machines) || 0;
+      const products = Number(categoryRes.rows[0]?.products) || 0;
       const totalRon = currencyRes.rows.reduce((s, r) => s + (Number(r.ron_equivalent_total) || 0), 0);
       const usage = currencyRes.rows.map((r) => ({
         currencyCode: r.currency_code, orderCount: Number(r.order_count),
         chargedTotal: Number(r.charged_total), ronEquivalentTotal: Number(r.ron_equivalent_total),
+        conversionTaxesRon: Number(r.conversion_taxes_ron),
         percentage: totalRon > 0 ? Math.round((Number(r.ron_equivalent_total) / totalRon) * 10000) / 100 : 0,
       }));
       return {
-        spending: { orders: ordersTotal, subscriptions: subscriptionsTotal, total: ordersTotal + subscriptionsTotal },
+        spending: { orders: ordersTotal, subscriptions: subscriptionsTotal, machines, products, taxes, total: ordersTotal + subscriptionsTotal },
         currency: { preferredCurrency: usage[0]?.currencyCode || "RON", totalOrders: usage.reduce((s, r) => s + r.orderCount, 0), multiCurrency: usage.length > 1, usage },
       };
     } finally { client.release(); }
@@ -612,7 +631,8 @@ export class OrdersService {
       const result = await client.query(
         `SELECT o.id, o.order_number, o.status, o.total, o.subtotal, o.discount_amount,
                 o.shipping_cost, o.tax, o.currency_code, o.charged_total, o.payment_method,
-                o.shipping_address, o.created_at, o.updated_at
+                o.shipping_address, o.created_at, o.updated_at,
+                (SELECT COUNT(*)::int FROM order_items oi WHERE oi.order_id = o.id) AS item_count
          FROM orders o WHERE o.account_id = $1 ORDER BY o.created_at DESC`,
         [accountId],
       );

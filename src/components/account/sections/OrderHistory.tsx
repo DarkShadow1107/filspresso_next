@@ -319,22 +319,16 @@ export function OrderHistory({
 						// Ensure numeric values
 												const currencyCode = String(order.currency_code || "RON").toUpperCase();
 						const exchangeRate = Number(order.exchange_rate) > 0 ? Number(order.exchange_rate) : 1;
-						// Get shipping from database
-						
-						
-						const discountAmount = Number(order.discount_amount) || 0;
-						const rawSubtotal = Number(order.subtotal) || 0;
-						const subtotalA = roundAmount(rawSubtotal);
-						const subtotalB = roundAmount(Math.max(0, subtotalA - discountAmount));
-						const exchangeTaxPercent =
-							Number(order.conversion_fee_percent) > 0 ? Number(order.conversion_fee_percent) : 0;
 						const isForeignCurrency = currencyCode !== "RON";
-						const exchangeTaxAmountRon = isForeignCurrency ? roundAmount(subtotalB * (exchangeTaxPercent / 100)) : 0;
-						const totalBeforeVatRon = roundAmount(subtotalB + exchangeTaxAmountRon);
-						const vatAmountRon = roundAmount(totalBeforeVatRon * 0.21);
-						const chargedTotalDisplay = isForeignCurrency
-							? roundAmount(totalBeforeVatRon * exchangeRate)
-							: roundAmount(totalBeforeVatRon);
+						const discountAmount = roundAmount(Number(order.discount_amount) || 0);
+						const subtotalRon = roundAmount(Number(order.subtotal) || 0);
+						const shippingRon = roundAmount(Number(order.shipping_cost) || 0);
+						const taxRon = roundAmount(Number(order.tax) || 0);
+						const totalRon = roundAmount(Number(order.total) || 0);
+						const chargedTotal = roundAmount(Number(order.charged_total) || totalRon);
+						const exchangeTaxPercent = Number(order.conversion_fee_percent) > 0 ? Number(order.conversion_fee_percent) : 0;
+						const conversionFeeAmount = isForeignCurrency ? roundAmount(Math.max(0, chargedTotal - totalRon * exchangeRate)) : 0;
+						const chargedTotalDisplay = isForeignCurrency ? chargedTotal : totalRon;
 						const isExpanded = expandedOrders.has(order.id);
 						const isLoading = loadingOrderItems.has(order.id);
 						const orderPaymentInfo = getOrderPaymentInfo(order);
@@ -490,7 +484,7 @@ export function OrderHistory({
 											</div>
 											{isForeignCurrency && (
 												<div style={{ fontSize: "0.78rem", color: "#949494" }}>
-													{formatAmount(totalBeforeVatRon, "RON")}
+													{formatAmount(totalRon, "RON")}
 												</div>
 											)}
 										</div>
@@ -669,8 +663,8 @@ export function OrderHistory({
 																	color: "#aaa",
 																}}
 															>
-																<span>Subtotal A</span>
-																<span>{formatAmount(subtotalA, "RON")}</span>
+																<span>Subtotal</span>
+																<span>{formatAmount(subtotalRon, "RON")}</span>
 															</div>
 															{order.discount_tier && discountAmount > 0 && (
 																<div
@@ -704,8 +698,8 @@ export function OrderHistory({
 																	color: "#aaa",
 																}}
 															>
-																<span>Subtotal B</span>
-																<span>{formatAmount(subtotalB, "RON")}</span>
+																<span>Shipping</span>
+																<span>{formatAmount(shippingRon, "RON")}</span>
 															</div>
 															<div
 																style={{
@@ -716,8 +710,8 @@ export function OrderHistory({
 																	color: "#aaa",
 																}}
 															>
-																<span>{`Exchange tax${exchangeTaxPercent > 0 ? ` (${exchangeTaxPercent.toFixed(2)}%)` : ""}`}</span>
-																<span>{formatAmount(exchangeTaxAmountRon, "RON")}</span>
+																<span>Tax / VAT</span>
+																<span>{formatAmount(taxRon, "RON")}</span>
 															</div>
 															<div
 																style={{
@@ -728,21 +722,23 @@ export function OrderHistory({
 																	color: "#aaa",
 																}}
 															>
-																<span>Total</span>
-																<span>{formatAmount(totalBeforeVatRon, "RON")}</span>
+																<span>Total (RON)</span>
+																<span>{formatAmount(totalRon, "RON")}</span>
 															</div>
-															<div
-																style={{
-																	display: "flex",
-																	justifyContent: "space-between",
-																	marginBottom: "0.5rem",
-																	fontSize: "0.95rem",
-																	color: "#aaa",
-																}}
-															>
-																<span>VAT (21%)</span>
-																<span>{formatAmount(vatAmountRon, "RON")}</span>
-															</div>
+															{isForeignCurrency && (
+																<div
+																	style={{
+																		display: "flex",
+																		justifyContent: "space-between",
+																		marginBottom: "0.5rem",
+																		fontSize: "0.95rem",
+																		color: "#aaa",
+																	}}
+																>
+																	<span>Conversion fee ({exchangeTaxPercent.toFixed(2)}%)</span>
+																	<span>{formatAmount(conversionFeeAmount, currencyCode)}</span>
+																</div>
+															)}
 															<div
 																style={{
 																	justifyContent: "space-between",

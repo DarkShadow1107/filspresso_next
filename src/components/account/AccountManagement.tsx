@@ -592,9 +592,11 @@ export default function AccountManagement() {
 							const res = await fetch(`${API_BASE}/api/orders/${orderId}`, {
 								credentials: "same-origin" as const,
 							});
+							if (!res.ok) throw new Error(`Order details answered ${res.status}`);
 							const data = await res.json();
-							if (data.order?.items) {
-								setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, items: data.order.items } : o)));
+							const items = data.items ?? data.order?.items;
+							if (Array.isArray(items)) {
+								setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, items } : o)));
 							}
 						} catch (e) {
 							console.error("Failed to load order items", e);

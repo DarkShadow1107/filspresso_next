@@ -405,8 +405,18 @@ export function ProfileSection({
 												}}
 											/>
 										</div>
-										<span style={{ color: "#bbb", fontSize: "0.85rem" }}>
-											{entry.ronEquivalentTotal.toFixed(2)} RON ({entry.percentage.toFixed(2)}%)
+										<span style={{ color: "#bbb", fontSize: "0.85rem", textAlign: "right", display: "flex", flexDirection: "column", alignItems: "flex-end" }}>
+											<span>
+												{entry.currencyCode === "RON"
+													? `${entry.ronEquivalentTotal.toFixed(2)} RON`
+													: `${entry.chargedTotal.toFixed(2)} ${entry.currencyCode} ≈ ${entry.ronEquivalentTotal.toFixed(2)} RON`}{" "}
+												({entry.percentage.toFixed(2)}%)
+											</span>
+											{entry.conversionTaxesRon > 0 && (
+												<small style={{ color: "#8f7d6b" }}>
+													incl. {entry.conversionTaxesRon.toFixed(2)} RON conversion
+												</small>
+											)}
 										</span>
 									</div>
 								))}

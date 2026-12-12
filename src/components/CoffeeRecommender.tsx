@@ -2986,8 +2986,6 @@ export default React.memo(function CoffeeRecommender() {
 												<li>&quot;I want something strong for the morning&quot;</li>
 												<li>&quot;What pairs well with dessert?&quot;</li>
 												<li>&quot;I like sweet, chocolatey flavors&quot;</li>
-												<li>&quot;Show me fruity options&quot;</li>
-												<li>&quot;What&apos;s the difference between Original and Vertuo?&quot;</li>
 											</ul>
 										</>
 									) : chemistryMode ? (
@@ -3002,8 +3000,6 @@ export default React.memo(function CoffeeRecommender() {
 												<li>&quot;Show me caffeine molecule&quot;</li>
 												<li>&quot;What is the structure of aspirin?&quot;</li>
 												<li>&quot;Display glucose in 3D&quot;</li>
-												<li>&quot;Find chlorogenic acid&quot;</li>
-												<li>&quot;Show me CHEMBL25&quot;</li>
 											</ul>
 										</>
 									) : (
@@ -3017,8 +3013,6 @@ export default React.memo(function CoffeeRecommender() {
 												<li>&quot;How do different brewing methods affect flavor?&quot;</li>
 												<li>&quot;Tell me about single-origin vs blends&quot;</li>
 												<li>&quot;What are the health benefits of coffee?&quot;</li>
-												<li>&quot;Explain coffee roasting levels&quot;</li>
-												<li>&quot;What&apos;s the best way to store coffee?&quot;</li>
 											</ul>
 										</>
 									)}

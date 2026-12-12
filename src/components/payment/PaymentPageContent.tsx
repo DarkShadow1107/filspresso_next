@@ -606,9 +606,6 @@ export default React.memo(function PaymentPageContent() {
 	const subtotalB = roundCurrency(Math.max(0, subtotalA - discountAmount));
 	const exchangeTaxAmountRon = selectedCurrency === "RON" ? 0 : roundCurrency(subtotalB * (conversionFeePercent / 100));
 	const totalBeforeVatRon = roundCurrency(subtotalB + exchangeTaxAmountRon);
-	const vatAmountRon = roundCurrency(totalBeforeVatRon * 0.21);
-	const chargedTotalDisplay =
-		selectedCurrency === "RON" ? roundCurrency(totalBeforeVatRon) : roundCurrency(totalBeforeVatRon * selectedRate);
 	const conversionFeeAmount =
 		selectedCurrency === "RON"
 			? 0
@@ -1107,20 +1104,14 @@ export default React.memo(function PaymentPageContent() {
 								<strong>{formatMoney(totalBeforeVatRon, "RON")}</strong>
 							</div>
 						</div>
-						<div className="payment-breakdown__row">
-							<span>VAT (21%)</span>
-							<div className="payment-breakdown__value">
-								<strong>{formatMoney(vatAmountRon, "RON")}</strong>
-							</div>
-						</div>
 						<div className="payment-breakdown__row payment-breakdown__row--total">
 							<span>Charged total</span>
 							<div className="payment-breakdown__value">
-								<strong>{formatMoney(chargedTotalDisplay, selectedCurrency)}</strong>
+								<strong>{formatMoney(chargedTotal, selectedCurrency)}</strong>
 							</div>
 						</div>
 						<div className="payment-breakdown__footnote">
-							RON ledger equivalent: {formatMoney(totalBeforeVatRon, "RON")}
+							RON ledger equivalent: {formatMoney(totalBeforeVatRon, "RON")} · no separate VAT is added at checkout
 						</div>
 					</div>
 				</div>
