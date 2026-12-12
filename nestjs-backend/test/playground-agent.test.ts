@@ -90,14 +90,26 @@ test("operator can enable every catalog model without enabling unknown models", 
 	assert.equal(tickets.modelEnabled("unknown"), false);
 }));
 
-test("thinking budgets are validated and remain restricted for media and unsupported tiers", async () => enabled(async () => {
+test("thinking budgets reach Omni but remain restricted for VL, Audio and unsupported tiers", async t => enabled(async () => {
 	const request = { ...structuredClone(fixture.request), thinking_level: "high" };
 	assert.equal(validateAgentRequest(request).thinking_level, "high");
 	assert.throws(() => validateAgentRequest({ ...request, thinking_level: "unbounded" }));
 	assert.equal((await service().gateway.agentTurn(42, "free", request, "playground")).kind, "refused");
-	const media = "lfm3_vl_2b_q4_k_m";
-	process.env.PLAYGROUND_AGENT_MODEL_FILES += `,${playgroundModelFile(media)}`;
-	assert.equal((await service().gateway.agentTurn(42, "ultimate", { ...request, model: media }, "playground")).kind, "refused");
+	process.env.PLAYGROUND_AGENT_MODEL_FILES = playgroundModelKeys().map(playgroundModelFile).join(",");
+	const omni = { ...request, model: "lfm3_omni_2b_q4_k_m", input_context_tokens: 262_144 };
+	const sent: Array<Record<string, unknown>> = [];
+	t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+		sent.push(JSON.parse(String(init.body)));
+		return Response.json(fixture.reply);
+	});
+	for (const model of ["lfm3_vl_2b_q4_k_m", "lfm3_audio_2b_q4_k_m"]) {
+		assert.equal((await service().gateway.agentTurn(42, "ultimate", { ...request, model }, "playground")).kind, "refused");
+	}
+	assert.equal((await service().gateway.agentTurn(42, "free", omni, "playground")).kind, "refused");
+	assert.equal((await service().gateway.agentTurn(42, "ultimate", omni, "playground")).kind, "completed");
+	assert.equal(sent.length, 1);
+	assert.equal(sent[0].thinking_level, "high");
+	assert.equal(sent[0].text_model, playgroundModelFile(omni.model));
 }));
 
 test("manual compaction settles usage before returning a checkpoint and never retries", async t => enabled(async () => {

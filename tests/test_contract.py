@@ -263,15 +263,16 @@ def test_stream_emits_delta_and_closes(client, tanka_stub):
 
 
 def test_stream_emits_reasoning_only_when_thinking_enabled(client, tanka_stub):
+    thinking_model = "LFM3-1.7B-Q4_K_M.gguf"
     off = client.post(
         "/api/chat/stream",
-        json={"message": "hi", "text_model": LFM_TEXT_MODEL, "max_tokens": 64, "enable_thinking": False},
+        json={"message": "hi", "text_model": thinking_model, "max_tokens": 64, "enable_thinking": False},
     )
     assert not any(e.get("reasoning") for e in _sse_frames(off)), "thinking leaked with thinking disabled"
 
     on = client.post(
         "/api/chat/stream",
-        json={"message": "hi", "text_model": LFM_TEXT_MODEL, "max_tokens": 64, "enable_thinking": True},
+        json={"message": "hi", "text_model": thinking_model, "max_tokens": 64, "enable_thinking": True},
     )
     assert any(e.get("reasoning") for e in _sse_frames(on)), "thinking mode produced no reasoning events"
 

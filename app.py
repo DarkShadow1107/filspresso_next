@@ -392,6 +392,8 @@ from models.tanka import (  # noqa: E402  (kept next to the other model imports)
     VISION_MODEL_TAGS,
 )
 
+PLAYGROUND_THINKING_MODELS = frozenset(TEXT_MODEL_TAGS) | {OMNI_MODEL_2B}
+
 
 def _slug_model_name(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", str(name or "model").strip().lower()).strip("-") or "model"
@@ -1840,8 +1842,8 @@ async def playground_agent_turn(request: Request):
         playground_agent.require(isinstance(model, str))
         if model not in playground_agent.enabled_model_files({**TEXT_MODEL_TAGS, **VISION_MODEL_TAGS, **AUDIO_MODEL_TAGS, **OMNI_MODEL_TAGS}):
             return json_response({"error": "AGENT_DISABLED", "message": "Agent tools are not enabled for this model."}, 503)
-        if data.get("thinking_level", "off") != "off" and model not in TEXT_MODEL_TAGS:
-            return json_response({"error": "THINKING_UNAVAILABLE", "message": "Thinking budgets are available for text models only."}, 400)
+        if data.get("thinking_level", "off") != "off" and model not in PLAYGROUND_THINKING_MODELS:
+            return json_response({"error": "THINKING_UNAVAILABLE", "message": "Thinking budgets are available for text and Omni models."}, 400)
         playground_agent.validate_request(data)  # Cheap validation before residency/GPU work.
 
         async def admitted():
@@ -1946,8 +1948,8 @@ async def chat_stream(request: Request):
         return json_response({"error": "message is required"}, 400)
 
     text_model = str(data.get("text_model") or TEXT_MODEL_1_7B).strip()
-    known_text_models = {name.lower(): name for name in TEXT_MODEL_TAGS}
-    text_model = known_text_models.get(text_model.lower(), text_model)
+    known_models = {name.lower(): name for name in (*TEXT_MODEL_TAGS, *OMNI_MODEL_TAGS, *VISION_MODEL_TAGS, *AUDIO_MODEL_TAGS)}
+    text_model = known_models.get(text_model.lower(), text_model)
 
     try:
         temperature = float(data.get("temperature", 0.7))
@@ -1963,7 +1965,7 @@ async def chat_stream(request: Request):
     thinking_level = data.get("thinking_level", "default")
     if thinking_level not in ("off", "default", "low", "medium", "high"):
         return json_response({"error": "INVALID_THINKING_LEVEL"}, 400)
-    if text_model not in TEXT_MODEL_TAGS:
+    if thinking_level == "off" or text_model not in PLAYGROUND_THINKING_MODELS:
         enable_thinking = False
     system_prompt = data.get("system_prompt") or ""
     request_id = str(data.get("request_id") or "none")
@@ -2011,7 +2013,7 @@ async def chat_stream(request: Request):
         try:
             input_limit = int(data["input_context_tokens"])
             if input_limit not in playground_context.INPUT_LEVELS:
-                raise playground_context.ContextError("Choose a 16K, 32K, 64K or 128K input context.")
+                raise playground_context.ContextError("Choose a 16K, 32K, 64K, 128K or 256K input context.")
             prepared_messages = playground_context.build_messages(message, str(system_prompt), data.get("history", []), data.get("contexts", []))
             if "compaction_mode" in data:
                 prepared_messages, context_event = await playground_compaction.prepare_context(
@@ -2022,10 +2024,11 @@ async def chat_stream(request: Request):
                 input_count = await tanka.count_input_tokens(text_model, prepared_messages, thinking_enabled=enable_thinking)
             if input_count > input_limit:
                 raise playground_context.ContextError(f"This input uses {input_count:,} tokens, exceeding the selected {input_limit // 1024}K context. Remove sources, shorten the conversation or choose a larger context.", 413)
-            if input_count >= 131_072 - 256:
-                raise playground_context.ContextError("The model's 128K window is full. Remove some input so it has room to answer.", 413)
+            window = playground_compaction.model_window(text_model)
+            if input_count >= window - 256:
+                raise playground_context.ContextError(f"The model's {window // 1024}K window is full. Remove some input so it has room to answer.", 413)
             # Generation has its own budget. The context selector never sets output tokens.
-            max_tokens = min(max_tokens, max(1, 131_072 - 256 - input_count))
+            max_tokens = min(max_tokens, window - 256 - input_count)
         except playground_context.ContextError as error:
             await tanka.residency.release(gate_key)
             return json_response({"error": "INPUT_CONTEXT_EXCEEDED" if error.status == 413 else "COMPACTION_UNAVAILABLE", "message": str(error), "compaction_usage": getattr(error, "compaction_usage", None)}, error.status)

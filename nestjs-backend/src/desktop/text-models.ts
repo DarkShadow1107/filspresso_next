@@ -29,6 +29,10 @@ export function isPlaygroundTextModel(modelKey: string): boolean {
 	return PLAYGROUND_TEXT_MODEL_KEYS.includes(modelKey);
 }
 
+export function supportsPlaygroundThinking(modelKey: string): boolean {
+	return isPlaygroundTextModel(modelKey) || modelKey === "lfm3_omni_2b_q4_k_m";
+}
+
 export const PLAYGROUND_MEDIA_MODEL_FILES: Readonly<Record<string, string>> = {
 	lfm3_vl_2b_q4_k_m: "LFM3-VL-2B-Q4_K_M.gguf",
 	lfm3_audio_2b_q4_k_m: "LFM3-Audio-2B-Q4_K_M.gguf",

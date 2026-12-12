@@ -53,6 +53,9 @@ def respond(route):
         data = {"name": "example/demo", "sourceUrl": request.post_data_json["url"], "kind": "github",
                 "text": "Project file list:\nREADME.md\n\n--- README.md ---\nFixture source", "warnings": []}
     elif path == "/api/playground/chat":
+        if request.post_data_json["message"] == "Remember this shared thread":
+            body = request.post_data_json
+            assert body["model"] == "lfm3_omni_2b_q4_k_m" and body["thinking"] and body["thinking_level"] == "high"
         if request.post_data_json["message"] == "Fixture response only":
             assert "Fixture source" in request.post_data_json["contexts"][0]["text"]
         text = "\n\n".join(f"Fixture paragraph {i}. A long response to exercise transcript scrolling." for i in range(35))
@@ -226,10 +229,13 @@ try:
         page.get_by_role("button", name="New conversation", exact=True).click()
         page.get_by_label("Message", exact=True).fill("Remember this shared thread")
         modes.get_by_role("button", name="Chat").click()
-        page.get_by_role("button", name="Send message", exact=True).click()
-        expect(page.get_by_text("Fixture paragraph 34.", exact=False)).to_be_visible()
         page.get_by_role("button", name="Model", exact=True).click()
         page.get_by_role("menuitemradio", name="LFM 3 Omni 2B", exact=True).click()
+        thinking = page.get_by_role("button", name="Thinking budget")
+        thinking.click()
+        page.get_by_role("menuitemradio", name="High", exact=True).click()
+        page.get_by_role("button", name="Send message", exact=True).click()
+        expect(page.get_by_text("Fixture paragraph 34.", exact=False)).to_be_visible()
         page.get_by_role("button", name="Context usage", exact=True).click()
         page.get_by_role("menuitemradio", name="256K", exact=True).click()
         page.keyboard.press("Escape")
@@ -265,6 +271,7 @@ try:
         page.route("**/api/playground/agent/**", agent_fixture)
         page.route("**/api/playground/sandbox**", sandbox_fixture)
         modes.get_by_role("button", name="Build").click()
+        expect(thinking).to_contain_text("High")
         page.get_by_label("Message", exact=True).fill("Build from the earlier chat")
         page.get_by_role("button", name="Send message", exact=True).click()
         approval = page.get_by_role("region", name="Fresh action approval")
@@ -275,7 +282,7 @@ try:
         assert ("POST", "/api/playground/sandbox") in sandbox_requests, "sending an agent prompt should start its isolated workspace automatically"
         assert native_requests[0]["conversation"][0]["message"] == "Remember this shared thread"
         assert native_requests[0]["input_context_tokens"] == 262144
-        assert native_requests[0]["model"] == "lfm3_omni_2b_q4_k_m" and native_requests[0]["thinking_level"] == "off"
+        assert native_requests[0]["model"] == "lfm3_omni_2b_q4_k_m" and native_requests[0]["thinking_level"] == "high"
         assert "write_file" in [tool["name"] for tool in native_requests[0]["tools"]]
         assert "run_command" not in [tool["name"] for tool in native_requests[0]["tools"]]
         assert executions == []
