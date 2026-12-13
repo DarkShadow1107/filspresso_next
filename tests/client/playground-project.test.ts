@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createProjectArtifact, inertSourcePreview, projectChanges, validateProject } from "../../src/lib/playgroundProject";
+import { createProjectArtifact, inertSourcePreview, projectChanges, PROJECT_LIMITS, validateProject } from "../../src/lib/playgroundProject";
 
 test("project bounds reject traversal, aliases, binary, byte overflow and secrets are not executed", () => {
 	for (const path of ["../a", "C:/a", "/a", "a//b", "con.txt", "a/b/../c"])
@@ -8,7 +8,7 @@ test("project bounds reject traversal, aliases, binary, byte overflow and secret
 	assert.throws(() => validateProject([{ path: "A.txt", text: "" }, { path: "a.txt", text: "" }]));
 	assert.throws(() => validateProject([{ path: "a", text: "" }, { path: "a/b", text: "" }]));
 	assert.throws(() => validateProject([{ path: "a.txt", text: "\0" }]));
-	assert.throws(() => validateProject([{ path: "a.txt", text: "界".repeat(100_000) }]));
+	assert.throws(() => validateProject([{ path: "a.txt", text: "界".repeat(2_800_000) }]));
 	assert.throws(() => validateProject(Array.from({ length: 1001 }, (_, i) => ({ path: `${i}.txt`, text: "" }))));
 });
 
@@ -33,4 +33,5 @@ test("source previews cannot interpret scripts, meta redirects, CSS URLs or clos
 	assert.match(html, /default-src &#39;none&#39;|default-src 'none'/);
 	assert.doesNotMatch(html, /<script|<img|<meta http-equiv="refresh"/i);
 	assert.match(html, /&lt;script&gt;/); assert.match(html, /form-action/);
+	assert.throws(() => inertSourcePreview("x".repeat(PROJECT_LIMITS.previewBytes + 1)), /256 KiB/);
 });

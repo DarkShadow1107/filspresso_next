@@ -6,7 +6,7 @@ import { AddonsService } from "../billing/addons.service";
 import { canUseSpectre } from "../billing/tier-allowance";
 import { fetchBounded } from "../common/utils/httpClient";
 import { desktopModelAccess } from "./desktop-policy";
-import { isAgentWorkspacePath } from "./playground-workspace-path";
+import { isAgentWorkspacePath, PROJECT_FILE_BYTES } from "./playground-workspace-path";
 
 type PreparedContext = {
 	name: string; kind: string; text: string; size: number; sourceUrl?: string; warnings: string[];
@@ -15,7 +15,6 @@ type PreparedContext = {
 const VISION = "lfm3_vl_2b_q4_k_m";
 const AUDIO_KEY = "lfm3_audio_2b_q4_k_m";
 const PROJECT_FILES = 1000;
-const PROJECT_FILE_BYTES = 256 * 1024;
 const PROJECT_TOTAL_BYTES = 30 * 1024 * 1024;
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 
@@ -81,11 +80,12 @@ export class PlaygroundContextService {
 			const seen = new Set<string>();
 			const files = raw.files.map((item): StagedGithubFile => {
 				if (!object(item) || typeof item.path !== "string" || !isAgentWorkspacePath(item.path) || item.path.split("/").length > 16 ||
-					typeof item.contentBase64 !== "string" || item.contentBase64.length > 349_528 ||
-					!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(item.contentBase64) ||
+					typeof item.contentBase64 !== "string" || item.contentBase64.length > Math.ceil(PROJECT_FILE_BYTES / 3) * 4 ||
 					!Number.isSafeInteger(item.bytes) || Number(item.bytes) < 0 || Number(item.bytes) > PROJECT_FILE_BYTES)
 					throw new Error("Invalid staged repository file.");
 				const bytes = Buffer.from(item.contentBase64, "base64");
+				// Canonical re-encoding rejects non-base64 input; a regex over an 8 MiB
+				// string can exhaust the V8 regex stack even when it would match.
 				if (bytes.length !== item.bytes || bytes.toString("base64") !== item.contentBase64 || bytes.includes(0) ||
 					!Buffer.from(bytes.toString("utf8"), "utf8").equals(bytes)) throw new Error("Invalid staged repository text.");
 				const key = item.path.toLowerCase();

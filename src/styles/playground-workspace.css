@@ -262,6 +262,8 @@
 .pgw-setting { display: flex; flex-direction: column; gap: 11px; min-width: 0; margin: 0 0 28px; border: 0; padding: 0; color: #e3d7cc; }
 .pgw-setting > span, .pgw-setting legend { color: #ebddd0; font-size: 13px; font-weight: 500; }
 .pgw-setting legend { margin-bottom: 12px; }
+.pgw-budget-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.pgw-budget-settings label { display: grid; gap: 7px; color: var(--pgw-muted); font-size: 13px; }
 .pgw-setting select { width: 100%; padding: 12px 14px; color: #f0dfcf; border: 1px solid #4f4034; border-radius: 8px; background: #26211e; font-size: 13px; }
 .pgw-setting small, .pgw-switch-row small { display: block; color: #9d8e82; font-size: 11px; line-height: 1.7; font-weight: 400; }
 .pgw-level-picker { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }

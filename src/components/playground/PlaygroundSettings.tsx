@@ -7,6 +7,7 @@ import { COMPACTION_OPTIONS, type CompactionMode } from "@/lib/playgroundContext
 import PlaygroundDocumentsManager from "./PlaygroundDocuments";
 import { DEFAULT_TOOL_PERMISSIONS, WEB_AGENT_TOOLS, normalizeToolPermissions, type ToolPermission, type ToolPermissions } from "@/lib/playgroundToolPermissions";
 import { THINKING_OPTIONS, thinkingLevel, type ThinkingLevel } from "@/lib/playgroundThinking";
+import { DEFAULT_AGENT_BUDGET, type AgentBudget } from "@/lib/playgroundAgentBudget";
 
 export type PlaygroundPreferences = {
 	model: ModelKey;
@@ -17,6 +18,7 @@ export type PlaygroundPreferences = {
 	textSize: "small" | "standard" | "large";
 	enterToSend: boolean;
 	toolPermissions: ToolPermissions;
+	agentBudget: AgentBudget;
 };
 
 export const DEFAULT_PREFERENCES: PlaygroundPreferences = {
@@ -28,6 +30,7 @@ export const DEFAULT_PREFERENCES: PlaygroundPreferences = {
 	textSize: "standard",
 	enterToSend: true,
 	toolPermissions: { ...DEFAULT_TOOL_PERMISSIONS },
+	agentBudget: DEFAULT_AGENT_BUDGET,
 };
 
 export default function PlaygroundSettings({ preferences, thinkingAllowed, streaming, onSave, onExport, onImport, hasMessages }: {
@@ -88,6 +91,21 @@ export default function PlaygroundSettings({ preferences, thinkingAllowed, strea
 						<div className="pgw-type-preview" data-size={draft.textSize}><span>Preview</span><p>A little space to think. A direct conversation with your model.</p></div>
 					</>}
 					{section === "tools" && <>
+						<fieldset className="pgw-setting">
+							<legend>Pause and ask to continue</legend>
+							<div className="pgw-budget-settings">
+								{(["maxTurns", "maxCalls"] as const).map(key => {
+									const label = key === "maxTurns" ? "Agent turns" : "Tool calls";
+									return <label key={key}>{label}
+										<select aria-label={label} disabled={streaming} value={draft.agentBudget[key]}
+											onChange={event => setDraft({ ...draft, agentBudget: { ...draft.agentBudget, [key]: Number(event.target.value) } })}>
+											{Array.from({ length: DEFAULT_AGENT_BUDGET[key] }, (_, index) => <option key={index} value={index + 1}>{index + 1}</option>)}
+										</select>
+									</label>;
+								})}
+							</div>
+							<small>One model turn can request several tools. Plan and Build pause at the first limit reached. Continue gives the agent another metered budget with the same settings. You can also stop and keep the workspace.</small>
+						</fieldset>
 						<p>Read-only workspace and document tools run without an extra prompt by default. Creating a new document asks first. Set any tool to Allow, Ask or Deny below; Allow can perform future actions without another prompt.</p>
 						<p>Web research searches and reads up to three public pages. It is separate from search-only and page fetches. Server date reads only the server clock.</p>
 						<p>Web Playground cannot run commands. These preferences never override server authorization or sandbox limits and apply to new runs only.</p>

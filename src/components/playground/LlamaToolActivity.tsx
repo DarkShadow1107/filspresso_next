@@ -38,6 +38,7 @@ export default function LlamaToolActivity({ tool, pending, recoverMarkdown }: {
 	try {
 		const args = JSON.parse(tool.arguments);
 		target = ["path", "query", "url", "name", "command", "id"].map(key => args?.[key]).find(value => typeof value === "string") ?? "";
+		if (tool.name === "read_file" && Number.isSafeInteger(args?.offset) && args.offset > 0) target += ` · from byte ${args.offset.toLocaleString()}`;
 		// Older Build versions wrote Markdown into an expiring workspace. Recover
 		// the original text from the transcript without replaying the action.
 		if (tool.name === "write_file" && tool.status === "finished" && receipt?.[2] === "0" &&

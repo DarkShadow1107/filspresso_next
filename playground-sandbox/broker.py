@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, Strict
 
 LABEL = "filspresso.playground.sandbox"
 MAX_FILE = 256 * 1024
+MAX_PROJECT_FILE = 8 * 1024 * 1024  # matches the workspace fsize limit
 MAX_PROJECT_FILES = 1000
 MAX_PROJECT_BYTES = 30 * 1024 * 1024
 MAX_LISTED_FILES = 4000
@@ -285,8 +286,8 @@ class FileBody(BaseModel):
 class ProjectFileBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     path: StrictStr = Field(max_length=240)
-    contentBase64: StrictStr = Field(max_length=((MAX_FILE + 2) // 3) * 4)
-    bytes: StrictInt = Field(ge=0, le=MAX_FILE)
+    contentBase64: StrictStr = Field(max_length=((MAX_PROJECT_FILE + 2) // 3) * 4)
+    bytes: StrictInt = Field(ge=0, le=MAX_PROJECT_FILE)
 
 
 class ProjectBody(BaseModel):
@@ -326,7 +327,7 @@ def validate_project(body: ProjectBody) -> tuple[list[tuple[str, bytes]], int]:
             data = base64.b64decode(item.contentBase64, validate=True)
         except (ValueError, base64.binascii.Error):
             raise HTTPException(400, "Repository contains invalid file data") from None
-        if base64.b64encode(data).decode("ascii") != item.contentBase64 or len(data) != item.bytes or len(data) > MAX_FILE or b"\x00" in data:
+        if base64.b64encode(data).decode("ascii") != item.contentBase64 or len(data) != item.bytes or len(data) > MAX_PROJECT_FILE or b"\x00" in data:
             raise HTTPException(400, "Repository file size or encoding did not match")
         try:
             data.decode("utf-8", errors="strict")
@@ -354,7 +355,7 @@ def exact(size):
 count=int(sys.argv[1]); expected=int(sys.argv[2]); total=0
 for _ in range(count):
  path_size,size=struct.unpack("!II",exact(8))
- if not 1<=path_size<=960 or size>262144: raise ValueError("invalid file frame")
+ if not 1<=path_size<=960 or size>int(sys.argv[3]): raise ValueError("invalid file frame")
  path=exact(path_size).decode("utf-8","strict")
  parts=path.split("/")
  if len(path)>240 or len(parts)>16 or any(not p or p in (".","..") or "\\" in p or any(ord(c)<32 or 127<=ord(c)<=159 for c in p) for p in parts): raise ValueError("invalid path")
@@ -389,7 +390,7 @@ print("repository-import-complete")
 
 def write_project_files(container, files: list[tuple[str, bytes]], total: int) -> None:
     execution = engine().api.exec_create(
-        container.id, ["python3", "-I", "-c", PROJECT_WRITE_SCRIPT, str(len(files)), str(total)],
+        container.id, ["python3", "-I", "-c", PROJECT_WRITE_SCRIPT, str(len(files)), str(total), str(MAX_PROJECT_FILE)],
         user="10001:10001", stdin=True,
     )
     connection = engine().api.exec_start(execution["Id"], socket=True)
@@ -557,15 +558,18 @@ def files(identity: str, request: Request):
 
 
 @app.get("/sandboxes/{identity}/file")
-def read_file(identity: str, path: str, request: Request):
+def read_file(identity: str, path: str, request: Request, offset: int | None = None, limit: int = 12000):
     path = safe_path(path)
+    if offset is not None and (not 0 <= offset <= MAX_PROJECT_FILE or not 4 <= limit <= 131072):
+        raise HTTPException(400, "Invalid workspace read range")
     container = owned(request, identity)
     # Resolve/open each component relative to a directory descriptor. A resolve()/stat()/
     # read_text() sequence can be raced by a previous command's background process. Refuse
     # links and special files before reading, and bound the read even if the file grows.
     script = """
-import os,sys,stat
+import os,sys,stat,codecs
 parts=sys.argv[1].split('/')
+offset,limit,maximum=map(int,sys.argv[2:])
 fd=os.open('/workspace',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
 try:
  for part in parts[:-1]:
@@ -574,21 +578,28 @@ try:
  target=os.open(parts[-1],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
  try:
   info=os.fstat(target)
-  assert stat.S_ISREG(info.st_mode) and info.st_size<=262144
-  with os.fdopen(target,'rb',closefd=False) as source: data=source.read(262145)
-  assert len(data)<=262144
-  data.decode('utf-8',errors='strict')
-  sys.stdout.buffer.write(data)
+  if not stat.S_ISREG(info.st_mode) or not offset<=info.st_size<=maximum: raise ValueError()
+  data=os.pread(target,limit,offset)
+  if len(data)!=min(limit,info.st_size-offset) or b'\\x00' in data: raise ValueError()
+  _,used=codecs.utf_8_decode(data,'strict',offset+len(data)==info.st_size)
+  sys.stdout.buffer.write(str(info.st_size).encode()+b'\\n'+data[:used])
  finally:
   os.close(target)
 finally:
  os.close(fd)
 """
     with operation(identity):
-        code, output = container.exec_run(["python3", "-I", "-c", script, path], user="10001:10001")
-    if code != 0 or len(output) > MAX_FILE:
-        raise HTTPException(400, "File is missing, binary, too large, or outside the workspace")
-    return {"path": path, "text": output.decode("utf-8")}
+        size = MAX_FILE if offset is None else limit
+        maximum = MAX_FILE if offset is None else MAX_PROJECT_FILE
+        code, output = container.exec_run(["python3", "-I", "-c", script, path, str(offset or 0), str(size), str(maximum)], user="10001:10001")
+    header, separator, data = output.partition(b"\n")
+    if code != 0 or not separator or not header.isdigit() or len(data) > size:
+        raise HTTPException(400, "Check the exact workspace path, UTF-8 byte offset and text file size")
+    result = {"path": path, "text": data.decode("utf-8")}
+    if offset is not None:
+        end = offset + len(data)
+        result.update(offset=offset, totalBytes=int(header), nextOffset=end if end < int(header) else None)
+    return result
 
 
 @app.post("/sandboxes/{identity}/run")

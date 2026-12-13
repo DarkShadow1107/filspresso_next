@@ -30,6 +30,7 @@ export default function PlaygroundProjectPanel({ workspace, busy, readOnly = fal
 		finally { if (live.current) setWorking(false); }
 	};
 	const file = files.find(file => file.path === selected); const changes = baseline ? projectChanges(baseline, files) : [];
+	const preview = file && new TextEncoder().encode(file.text).length <= PROJECT_LIMITS.previewBytes ? inertSourcePreview(file.text) : null;
 	const stage = async (selected: FileList | null) => {
 		if (!selected || busy || working || readOnly) return; setWorking(true); setReviewed(false); setError("");
 		try {
@@ -37,7 +38,7 @@ export default function PlaygroundProjectPanel({ workspace, busy, readOnly = fal
 			let total = 0; const pending: ProjectFile[] = [];
 			for (const file of Array.from(selected)) {
 				total += file.size;
-				if (file.size > PROJECT_LIMITS.fileBytes || total > PROJECT_LIMITS.totalBytes || /^(?:\.env(?:\.|$)|credentials\.json$|id_rsa$|id_ed25519$)|\.(?:pem|key|pfx|p12)$/i.test(file.name)) throw new Error("File selection exceeds limits or includes a credential file.");
+				if (file.size > PROJECT_LIMITS.uploadBytes || total > PROJECT_LIMITS.totalBytes || /^(?:\.env(?:\.|$)|credentials\.json$|id_rsa$|id_ed25519$)|\.(?:pem|key|pfx|p12)$/i.test(file.name)) throw new Error("File selection exceeds limits or includes a credential file.");
                 pending.push({ path: file.webkitRelativePath || file.name, text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer()) });
 			}
 			const valid = validateProject(pending); if (live.current) setImports(valid);
@@ -55,14 +56,14 @@ export default function PlaygroundProjectPanel({ workspace, busy, readOnly = fal
 		<h2>Connected project · explorer, checkpoints and artifacts</h2>
 		{!readOnly && <label>Select local UTF-8 project files · not uploaded yet<input type="file" multiple disabled={busy || working} onChange={event => { void stage(event.target.files); event.target.value = ""; }} /></label>}
 		{!readOnly && imports[0] && <section key={imports[0].path}><h3>Review next import · {imports.length} remaining</h3><p>Replace /workspace/{imports[0].path}. This is a real file write, not a clarification answer.</p><pre>{imports[0].text}</pre><label><input type="checkbox" disabled={busy || working} checked={reviewed} onChange={event => setReviewed(event.target.checked)} />I reviewed this exact path and contents.</label><button type="button" disabled={busy || working || !reviewed} onClick={() => void uploadOne()}>Approve this file upload once</button><button type="button" disabled={working} onClick={() => { setImports([]); setReviewed(false); }}>Cancel remaining imports</button></section>}
-		<p>Inspect the agent’s actual sandbox after it finishes. First inspection becomes the local comparison baseline. Refresh includes workspace-created files, not just agent write calls. Limits: 1,000 UTF-8 files, 256 KiB/file, 30 MiB total. Concurrent edits from another client are not an atomic snapshot.</p>
+		<p>Inspect the sandbox after the agent finishes. The first inspection becomes the comparison baseline. Limits: 1,000 UTF-8 files, 8 MiB per repository file, 30 MiB total. Concurrent edits from another client are not an atomic snapshot.</p>
 		<button type="button" disabled={busy || working} onClick={() => void capture()}>Inspect project files</button>
 		<button type="button" disabled={busy || working || baseline === null} onClick={() => { setBaseline(files); setError(""); }}>Use current observation as baseline</button>
 		<button type="button" disabled={busy || working || baseline === null} onClick={() => void download()}>Download bounded project + SHA-256 manifest</button>
 		{error && <p role="alert">{error}</p>}
 		<ul aria-label="Agent project files">{files.map(file => <li key={file.path}><button type="button" onClick={() => setSelected(file.path)}>{file.path}</button></li>)}</ul>
 		<details><summary>{changes.length} changes since local baseline</summary>{changes.map(change => <section key={change.path}><h3>{change.kind} · {change.path}</h3><h4>Before</h4><pre>{change.before ?? "(absent)"}</pre><h4>After</h4><pre>{change.after ?? "(deleted)"}</pre></section>)}</details>
-		{file && <details open><summary>Inert source preview · {file.path}</summary><p>Source text only. This does not execute HTML, JavaScript, CSS or a preview command.</p><iframe title="Isolated source preview" sandbox="" referrerPolicy="no-referrer" srcDoc={inertSourcePreview(file.text)} /></details>}
+		{file && <details open><summary>Inert source preview · {file.path}</summary><p>Source text only. This does not execute HTML, JavaScript, CSS or a preview command.</p>{preview ? <iframe title="Isolated source preview" sandbox="" referrerPolicy="no-referrer" srcDoc={preview} /> : <p>This file is larger than 256 KiB. Download the bounded project to inspect it without loading it into the page.</p>}</details>}
 		<p>Downloads are inert JSON, not applied to your original project. No preview server, network proxy, port forwarding or automatic command is started.</p>
 	</section>;
 }

@@ -44,3 +44,21 @@ test("a failed later media step still settles earlier trusted analysis usage", a
 		assert.deepEqual((charged[0] as { usage: unknown }).usage, { inputTokens: 10, outputTokens: 4 });
 	} finally { globalThis.fetch = previousFetch; }
 });
+
+test("repository staging accepts a file up to 8 MiB and rejects a larger one", async () => {
+	const billing = { resolveTierFor: async () => "max" };
+	const addons = { resolveSpectreAccess: async () => ({ hasAccess: true, source: "tier" }) };
+	const previousFetch = globalThis.fetch;
+	const manifest = (bytes: Buffer) => new Response(JSON.stringify({ repository: "owner/project",
+		files: [{ path: "large.txt", contentBase64: bytes.toString("base64"), bytes: bytes.length }],
+		bytes: bytes.length, skippedFiles: 0 }), { status: 200 });
+	try {
+		const service = new PlaygroundContextService(billing as unknown as BillingService, addons as unknown as AddonsService);
+		const accepted = Buffer.from("x".repeat(8 * 1024 * 1024));
+		globalThis.fetch = async () => manifest(accepted);
+		const staged = await service.githubProjectFiles(1, "https://github.com/owner/project");
+		assert.equal(staged.files[0].bytes, accepted.length);
+		globalThis.fetch = async () => manifest(Buffer.concat([accepted, Buffer.from("x")]));
+		await assert.rejects(() => service.githubProjectFiles(1, "https://github.com/owner/project"), /validated or staged/);
+	} finally { globalThis.fetch = previousFetch; }
+});

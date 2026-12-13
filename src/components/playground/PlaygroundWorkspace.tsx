@@ -12,6 +12,7 @@ import PlaygroundModelLineup, { type SpectreAccessState } from "./PlaygroundMode
 import PlaygroundSettings, { DEFAULT_PREFERENCES, type PlaygroundPreferences } from "./PlaygroundSettings";
 import PlaygroundNotices from "./PlaygroundNotices";
 import { normalizeToolPermissions } from "@/lib/playgroundToolPermissions";
+import { agentBudget } from "@/lib/playgroundAgentBudget";
 import PlaygroundMessageContent from "./PlaygroundMessageContent";
 import DesktopAppDownload from "./DesktopAppDownload";
 import WorkspaceIcon from "./WorkspaceIcon";
@@ -67,7 +68,7 @@ export default function PlaygroundWorkspace({ tier, access }: { tier: UserSubscr
 	const [mode, setMode] = useState<"chat" | "plan" | "build">("build");
 	const [agent] = useState(() => new HostedAgentWorkspace());
 	const agentState = useSyncExternalStore(agent.subscribe, agent.getSnapshot, agent.getSnapshot);
-	const agentBusy = ["checking", "creating", "inspecting", "running", "awaiting_approval", "awaiting_question", "stopping"].includes(agentState.phase);
+	const agentBusy = ["checking", "creating", "inspecting", "running", "awaiting_approval", "awaiting_question", "awaiting_continue", "stopping"].includes(agentState.phase);
 	const [sidebarOpen, setSidebarOpen] = useState(false);
 	const [search, setSearch] = useState("");
 	const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -169,6 +170,7 @@ export default function PlaygroundWorkspace({ tier, access }: { tier: UserSubscr
 					textSize: saved.textSize === "small" || saved.textSize === "large" ? saved.textSize : "standard",
 					enterToSend: saved.enterToSend !== false,
 					toolPermissions: normalizeToolPermissions(saved.toolPermissions),
+					agentBudget: agentBudget(saved.agentBudget),
 				});
 			} catch { /* A missing or invalid preference file uses the defaults. */ }
 		});
@@ -194,7 +196,7 @@ export default function PlaygroundWorkspace({ tier, access }: { tier: UserSubscr
 	useLayoutEffect(() => {
 		const node = scrollRef.current;
 		if (node && followRef.current) node.scrollTop = node.scrollHeight;
-	}, [messages, view, streaming, agentState.pendingApproval, agentState.pendingQuestion]);
+	}, [messages, view, streaming, agentState.pendingApproval, agentState.pendingQuestion, agentState.pendingContinuation]);
 	useEffect(() => {
 		const escape = (event: KeyboardEvent) => {
 			if (event.key === "Escape") { setGithubOpen(false); setSidebarOpen(false); }
@@ -465,7 +467,7 @@ export default function PlaygroundWorkspace({ tier, access }: { tier: UserSubscr
 		let request = projection.needsConfirmation ? projection.compactMessage : projection.message;
 		if (stagedUrl) {
 			const repositoryName = repositories.find(source => source.sourceUrl === stagedUrl)?.name;
-			const note = `\n\n[The repository${repositoryName ? ` (${repositoryName})` : ""} is copied into /workspace. Inspect it in chunks with list_files and paged read_file calls; do not ask the user to paste repository files.]`;
+			const note = `\n\n[The repository${repositoryName ? ` (${repositoryName})` : ""} is copied into /workspace. Use list_files and paged read_file calls. Use paths exactly as listed, without adding the repository name. Do not ask the user to paste repository files.]`;
 			request = request.slice(0, Math.max(0, AGENT_MESSAGE_LIMIT - note.length)).trimEnd() + note;
 		}
 		setAgentContextPreview(null);
@@ -521,26 +523,37 @@ export default function PlaygroundWorkspace({ tier, access }: { tier: UserSubscr
 					: undefined;
 			setMessages(previous => [...previous, { id: userId, role: "user", content: prompt, sources, sourceNote }, { id, role: "assistant", content: "", model }]);
 			setInput(""); setNotice(""); setStreaming(true); attachments.clear();
+			// The workspace exposes a bounded event feed. Accumulate receipts and
+			// downloads once so long runs don't lose totals or links as it rotates.
+			const seen = new WeakSet<object>();
+			const documents: DocumentFrame[] = [];
+			let outputTokens = 0, inputTokens: number | undefined;
 			const update = () => {
 				const snapshot = agent.getSnapshot(); const events = snapshot.events;
 				if (!events.length) return;
-				const content = events.flatMap(event => event.kind === "message" ? [event.text] : event.kind === "question.answered" ? [`Clarification answers (not execution consent): ${JSON.stringify(event.decision.answers)}`] : event.kind === "stopped" ? [`Agent stopped: ${event.message}`] : []).join("\n\n");
-				const receipts = events.filter((event): event is Extract<(typeof events)[number], { kind: "model.receipt" }> => event.kind === "model.receipt");
-				const inputTokens = receipts.at(-1)?.inputTokens;
-				const outputTokens = receipts.reduce((total, receipt) => total + receipt.usage.completion_tokens, 0);
+				const content = events.flatMap(event => event.kind === "message" ? [event.text] : event.kind === "question.answered" ? [`Clarification answers (not execution consent): ${JSON.stringify(event.decision.answers)}`] : event.kind === "stopped" ? [event.byUser ? event.message : `Agent stopped: ${event.message}`] : []).join("\n\n");
 				const tools: SavedToolActivity[] = [];
-				const documents: DocumentFrame[] = [];
 				for (const event of events) {
+					if (!seen.has(event)) {
+						seen.add(event);
+						if (event.kind === "model.receipt") {
+							inputTokens = event.inputTokens;
+							outputTokens += event.usage.completion_tokens;
+						}
+						if (event.kind === "tool.finished") {
+							const download = savedDownload(event.invocation);
+							if (download) documents.push(download);
+						}
+					}
 					if (event.kind === "tool.proposed") tools.push({ id: event.call.id, name: event.call.name, arguments: event.call.arguments, status: "proposed" });
 					if (event.kind === "tool.finished") {
 						const tool = tools.find(item => item.id === event.invocation.call.id);
 						if (tool) { tool.status = "finished"; tool.result = agentResultText(event.invocation); }
-						const download = savedDownload(event.invocation);
-						if (download) documents.push(download);
 					}
 				}
 				const failure = snapshot.phase === "failed" && snapshot.error && !events.some(event => event.kind === "stopped") ? snapshot.error : "";
-				setMessages(previous => previous.map(message => message.id === id ? { ...message, content: [content, failure].filter(Boolean).join("\n\n"), tools, documents, inputTokens, outputTokens, seconds: (performance.now() - agentStarted) / 1000, failed: snapshot.phase === "failed" } : message));
+				const progress = { tools, documents: [...documents], inputTokens, outputTokens, seconds: (performance.now() - agentStarted) / 1000 };
+				setMessages(previous => previous.map(message => message.id === id ? { ...message, ...progress, content: [content, failure].filter(Boolean).join("\n\n"), failed: snapshot.phase === "failed" } : message));
 			};
 			const unsubscribe = agent.subscribe(update);
 			try {
@@ -548,9 +561,11 @@ export default function PlaygroundWorkspace({ tier, access }: { tier: UserSubscr
 					model, inputContextTokens: preferences.inputContextTokens, compactionMode: preferences.compactionMode,
 					thinkingLevel: canThink && preferences.thinking ? thinkingLevel(preferences.thinkingLevel) : "off",
 					sessionUuid: sessionIds.current.get(conversationId),
-				}, runMode, request);
+				}, runMode, request, preferences.agentBudget);
 				update();
-				if (agent.getSnapshot().phase === "complete") activeThread.current = { key: threadKey([...ids, userId, id]), checkpoint: checkpoint?.state };
+				const last = agent.getSnapshot().events.at(-1);
+				if (last?.kind === "finished" || (last?.kind === "stopped" && last.conversationTurn))
+					activeThread.current = { key: threadKey([...ids, userId, id]), checkpoint: checkpoint?.state };
 				if (preparation.signal.aborted) setNotice("Agent stopped.");
 				setMessages(previous => previous.map(message => message.id === id && !message.content
 					? { ...message, content: preparation.signal.aborted ? "Agent stopped." : message.documents?.length ? "Your download is ready." : "No final answer returned." }
@@ -707,7 +722,7 @@ export default function PlaygroundWorkspace({ tier, access }: { tier: UserSubscr
 										pending={isCurrent && agentState.phase === "awaiting_approval" && agentState.pendingApproval?.call.id === tool.id ? "Awaiting approval" : isCurrent && agentState.phase === "running" ? "Pending" : undefined} />)}
 									{display.names.map((name, i) => <details className="pgw-tool-activity" key={`${name}:${i}`}><summary><span className="pgw-tool-chevron" /><strong>{name}</strong><em>Not executed</em></summary><div className="pgw-tool-content">The model wrote tool syntax as text. No tool ran.</div></details>)}
 									{display.text && <PlaygroundMessageContent text={display.text} />}
-									{isCurrent && !display.names.length && !agentState.pendingApproval && !agentState.pendingQuestion && (!display.text || agentState.phase === "running") && <p className="pgw-generating" role="status"><span /><span /><span /><em>{modelLoad.isLoading ? "Loading model…" : message.tools?.at(-1)?.status === "proposed" ? "Waiting for tool…" : "Thinking…"}</em></p>}
+									{isCurrent && !display.names.length && !agentState.pendingApproval && !agentState.pendingQuestion && !agentState.pendingContinuation && (!display.text || agentState.phase === "running") && <p className="pgw-generating" role="status"><span /><span /><span /><em>{modelLoad.isLoading ? "Loading model…" : message.tools?.at(-1)?.status === "proposed" ? "Waiting for tool…" : "Thinking…"}</em></p>}
 									{!isCurrent && message.webSources?.length ? <div className="pgw-web-sources" aria-label="Web sources"><span className="pgw-web-sources-label"><WorkspaceIcon name="search" width={13} height={13} /> Web sources</span>{message.webSources.map((source, sourceIndex) => <a key={`${source.url}:${sourceIndex}`} href={source.url} target="_blank" rel="noreferrer nofollow">{source.title}</a>)}</div> : null}
 									{message.documents?.length ? <div className="pgw-message-docs" aria-label="Saved documents">{message.documents.map(doc => doc.format
 										? <DocumentDownload key={doc.id} document={doc} />

@@ -69,7 +69,7 @@ test("Plan offers only reads; original instructions and complete tool-result rol
 	assert.equal((listing.parameters.properties as Record<string, { maximum?: number }>).offset.maximum, 4000);
 	const reading = services.requests[0].tools.find(tool => tool.name === "read_file")!;
 	assert.deepEqual(reading.parameters.required, ["path"]);
-	assert.equal((reading.parameters.properties as Record<string, { maximum?: number }>).offset.maximum, 262144);
+	assert.equal((reading.parameters.properties as Record<string, { maximum?: number }>).offset.maximum, 8 * 1024 * 1024);
 	assert.equal(services.requests[1].system_prompt, services.requests[0].system_prompt);
 	assert.equal(services.requests[1].message, "Inspect and fix.");
 	const group = services.requests[1].history[0]; assert.equal(group.tool_calls[0].id, group.tool_results[0].tool_call_id);
@@ -227,6 +227,36 @@ test("turn, call, generated-token and complete-group context limits stop before 
 		const services = new Services(); services.replies.push(reply([call(), call("call_2")]));
 		stopped(await collect(new NativeAgentLoop(services, limits))); assert.equal(services.invocations.length, 0);
 	}
+});
+
+test("confirmed extensions preserve progress across the graph, native history and call ceilings", async () => {
+	const services = new Services();
+	for (let i = 0; i < 53; i++) services.replies.push(reply([call(`chunk_${i}`, "read_file", JSON.stringify({ path: "settings.cfg", offset: i * 12000 }))]));
+	services.replies.push(reply([], "All chunks read."));
+	const pauses: string[] = [];
+	const events = await collect(new NativeAgentLoop(services, {}, async prompt => {
+		pauses.push(`${prompt.reason}:${prompt.calls}`);
+		return true;
+	}));
+	assert.deepEqual(pauses, ["turns:24", "turns:48"]);
+	assert.equal(events.at(-1)?.kind, "finished");
+	assert.equal(services.requests.length, 54);
+	assert.equal(new Set(services.invocations.map(call => call.id)).size, 53);
+	for (const [i, request] of services.requests.entries()) {
+		assert.equal(request.message, "Inspect and fix.");
+		if (i) assert.equal(request.history.at(-1)?.tool_results[0].tool_call_id, `chunk_${i - 1}`);
+	}
+});
+
+test("an explicit token extension resumes at the next model turn with paired results", async () => {
+	const services = new Services();
+	services.replies.push(reply([call()], "", 4), reply([], "Done.", 4));
+	const events = await collect(new NativeAgentLoop(services, { maxGeneratedTokens: 4 }, async prompt => {
+		assert.equal(prompt.reason, "tokens"); return true;
+	}));
+	assert.equal(events.at(-1)?.kind, "finished");
+	assert.equal(services.invocations.length, 1);
+	assert.equal(services.requests[1].history[0].tool_results[0].tool_call_id, "call_1");
 });
 
 test("the remaining generated-token budget narrows the next independently billed request", async () => {

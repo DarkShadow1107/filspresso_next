@@ -1,6 +1,6 @@
 import { isReviewWorkspacePath } from "./playgroundAgentReview";
 
-export const PROJECT_LIMITS = Object.freeze({ files: 1000, fileBytes: 262_144, totalBytes: 30 * 1024 * 1024 });
+export const PROJECT_LIMITS = Object.freeze({ files: 1000, uploadBytes: 262_144, previewBytes: 262_144, fileBytes: 8 * 1024 * 1024, totalBytes: 30 * 1024 * 1024 });
 export type ProjectFile = Readonly<{ path: string; text: string }>;
 export type ProjectArtifact = Readonly<{ version: 1; kind: "filspresso-text-project"; files: readonly (ProjectFile & { bytes: number; sha256: string })[]; totalBytes: number }>;
 const utf8 = new TextEncoder();
@@ -15,7 +15,7 @@ export function validateProject(files: readonly ProjectFile[]): readonly Project
 		const key = file.path.toLowerCase();
 		if (seen.has(key) || [...seen].some(other => other.startsWith(key + "/") || key.startsWith(other + "/"))) throw new Error("Project contains duplicate paths or file/directory aliases.");
 		seen.add(key); const bytes = utf8.encode(file.text).length; total += bytes;
-		if (bytes > PROJECT_LIMITS.fileBytes || total > PROJECT_LIMITS.totalBytes) throw new Error("Project exceeds the 256 KiB/file or 30 MiB total byte limit.");
+		if (bytes > PROJECT_LIMITS.fileBytes || total > PROJECT_LIMITS.totalBytes) throw new Error("Project exceeds the 8 MiB/file or 30 MiB total byte limit.");
 		return Object.freeze({ path: file.path, text: file.text });
 	});
 	return Object.freeze(result.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
@@ -41,7 +41,7 @@ export function projectChanges(before: readonly ProjectFile[], after: readonly P
 /** Non-executing SOURCE preview. Never interprets project HTML/JS/CSS, opens URLs or
  * starts a web server. A live application preview needs a separate qualified origin. */
 export function inertSourcePreview(text: string): string {
-	if (utf8.encode(text).length > PROJECT_LIMITS.fileBytes) throw new Error("Preview exceeds 256 KiB.");
+	if (utf8.encode(text).length > PROJECT_LIMITS.previewBytes) throw new Error("Preview exceeds 256 KiB. Download the project to inspect larger files.");
 	const escaped = text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 	return '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; base-uri \'none\'; form-action \'none\'; sandbox"><title>Inert source preview</title><pre>' + escaped + "</pre>";
 }

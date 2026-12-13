@@ -4,8 +4,9 @@ import { AgentConsentQueue } from "./playgroundAgentConsent";
 import { AgentQuestionQueue, type QuestionChallenge, type QuestionDecision } from "./playgroundQuestions";
 import { buildProposalReview, type ReviewContext, type ReviewMode } from "./playgroundAgentReview";
 import { isSelectablePlaygroundModelKey, PLAYGROUND_SELECTABLE_MODEL_KEYS } from "./modelAccess";
-import { validateProject, type ProjectFile } from "./playgroundProject";
+import { PROJECT_LIMITS, validateProject, type ProjectFile } from "./playgroundProject";
 import { normalizeToolPermissions, permissionForTool, type ToolPermissions } from "./playgroundToolPermissions";
+import { agentBudget, type AgentBudget, type AgentContinuation } from "./playgroundAgentBudget";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const EXEC = /^exec-[0-9a-f]{24}$/;
@@ -31,7 +32,7 @@ function stagingFailure(error: unknown): { message: string; refusedBeforeImport:
 		case 409:
 			return { message: "This workspace already contains files. Start a new conversation so the sandbox is empty, then copy the repository again.", refusedBeforeImport: true };
 		case 413:
-			return { message: "This repository exceeds the workspace import limits (1,000 files, 256 KiB per file, 30 MiB total). Attach a smaller repository or selected files.", refusedBeforeImport: true };
+			return { message: "This repository exceeds the workspace import limits (1,000 files, 8 MiB per file, 30 MiB total). Attach a smaller repository or selected files.", refusedBeforeImport: true };
 		case 415:
 			return { message: "This repository has no eligible UTF-8 text files to copy into the workspace.", refusedBeforeImport: true };
 		case 429:
@@ -69,6 +70,9 @@ export class HostedAgentServices implements AgentLoopServices {
 		const reply = await this.io.turn(request, signal);
 		signal.throwIfAborted();
 		if (this.invalidated) throw new Error("This workspace cannot be reused.");
+		// NativeAgentLoop validates every ID across all windows. Only the
+		// current response's tickets can still be dispatched.
+		this.pending.clear();
 		for (const call of reply.tool_calls) {
 			if (call.name === "question") continue; // Interaction has no executable ticket or broker dispatch.
 			const ticket = reply.action_tickets?.find(item => item.tool_call_id === call.id);
@@ -122,7 +126,7 @@ export class HostedAgentServices implements AgentLoopServices {
 		signal.throwIfAborted();
 		if (this.invalidated || item.consumed) throw new Error("Changed or consumed action.");
 		if (challenge.requiresApproval && !item.approved) throw new Error("Fresh approval is required.");
-		if (challenge.expiresAt * 1000 <= Date.now()) throw new Error("The action challenge expired.");
+		if (challenge.expiresAt * 1000 <= Date.now()) throw new AgentPolicyRefusal("The action challenge expired.");
 		item.consumed = true; // Consume locally BEFORE the non-retrying POST, even if its reply is lost.
 		const body = await this.io.json(`/api/playground/agent/actions/${challenge.actionId}/execute`, "POST", { approved: true, sandboxId: workspace.id, call: item.call }, signal, 90_000);
 		if (body.version !== 1 || body.actionId !== challenge.actionId || body.runId !== challenge.runId || body.sandboxId !== workspace.id || body.toolCallId !== call.id || body.status !== "complete" || body.executed !== true || !object(body.result)) throw new Error("Unconfirmed action result.");
@@ -140,7 +144,8 @@ export class HostedAgentServices implements AgentLoopServices {
 }
 
 export type HostedAgentSnapshot = {
-	phase: "idle" | "checking" | "creating" | "inspecting" | "ready" | "running" | "awaiting_approval" | "awaiting_question" | "complete" | "failed" | "stopping";
+	phase: "idle" | "checking" | "creating" | "inspecting" | "ready" | "running" | "awaiting_approval" | "awaiting_question" | "awaiting_continue" | "complete" | "failed" | "stopping";
+	pendingContinuation?: AgentContinuation;
 	models: readonly string[]; executionEnabled: boolean; workspace: AgentWorkspace | null; quarantined: AgentWorkspace | null;
 	creationPending: boolean;
 	pendingApproval: AgentApproval | null; pendingQuestion: QuestionChallenge | null; conversationTurns: number; requiresReset: boolean; queuedPrompt: string | null; events: readonly AgentLoopEvent[]; error: string;
@@ -163,6 +168,7 @@ export class HostedAgentWorkspace {
 	private conversationKey: string | null = null;
 	private queued: { context: ReviewContext; mode: ReviewMode; prompt: string } | null = null;
 	private active: AbortController | null = null;
+	private continuation: { id: string; resolve: (accepted: boolean) => void } | null = null;
 	private revision = 0;
 	private disposed = false;
 	private cleanup: { id: string; promise: Promise<boolean> } | null = null;
@@ -192,11 +198,23 @@ export class HostedAgentWorkspace {
 			if (!Array.isArray(listing.files) || listing.files.length > 1000 || listing.files.some(path => typeof path !== "string")) throw new Error("Workspace listing is invalid or exceeds 1,000 files.");
 			validateProject(listing.files.map(path => ({ path, text: "" })));
 			const files: ProjectFile[] = [];
+			let total = 0;
 			for (const path of listing.files as string[]) {
-				if (!this.current(controller, revision)) throw new Error("Workspace changed during inspection.");
-				const file = await this.io.json(`/api/playground/sandbox/${workspace.id}/file?${new URLSearchParams({ path })}`, "GET", undefined, controller.signal, 20_000, false);
-				if (file.path !== path || typeof file.text !== "string") throw new Error("Invalid workspace file response.");
-				files.push({ path, text: file.text }); validateProject(files);
+				const chunks: string[] = [];
+				let offset = 0;
+				for (;;) {
+					if (!this.current(controller, revision)) throw new Error("Workspace changed during inspection.");
+					const query = new URLSearchParams({ path, offset: String(offset) });
+					const file = await this.io.json(`/api/playground/sandbox/${workspace.id}/file?${query}`, "GET", undefined, controller.signal, 20_000, false);
+					if (file.path !== path || typeof file.text !== "string") throw new Error("Invalid workspace file response.");
+					const bytes = new TextEncoder().encode(file.text).length;
+					total += bytes; offset += bytes;
+					if (offset > PROJECT_LIMITS.fileBytes || total > PROJECT_LIMITS.totalBytes) throw new Error("Project exceeds inspection limits.");
+					chunks.push(file.text);
+					if (file.nextOffset == null && (file.totalBytes === undefined || file.totalBytes === offset)) break;
+					if (!bytes || file.nextOffset !== offset) throw new Error("Invalid workspace file range.");
+				}
+				files.push({ path, text: chunks.join("") });
 			}
 			if (!this.current(controller, revision)) throw new Error("Workspace changed during inspection.");
 			return validateProject(files);
@@ -254,8 +272,7 @@ export class HostedAgentWorkspace {
 	 * checks the exact message IDs, checkpoint, mode and sandbox before resuming. */
 	continueActiveThread(): boolean {
 		if (!this.conversation.length || !this.state.workspace || this.active || this.state.requiresReset || this.state.quarantined) return false;
-		const groups = this.conversation.reduce((n, turn) => n + 1 + turn.history.length, 0);
-		if (groups >= 23 || this.conversation.length >= 16 || JSON.stringify(this.conversation).length > 196608)
+		if (this.conversation.length >= 16)
 			throw new Error("Agent context limit reached. Use Compact now before continuing.");
 		this.resetRunState();
 		return true;
@@ -276,6 +293,7 @@ export class HostedAgentWorkspace {
 		const workspace = this.state.workspace;
 		if (reviewed !== true || !workspace || this.state.quarantined || this.state.requiresReset) throw new Error("Review this exact write in a reusable workspace first.");
 		const [validated] = validateProject([file]);
+		if (new TextEncoder().encode(validated.text).length > PROJECT_LIMITS.uploadBytes) throw new Error("Local file upload exceeds 256 KiB.");
 		const previousPhase = this.state.phase; const job = this.begin("inspecting");
 		if (!job) throw new Error("Wait for the current operation to finish.");
 		const { controller, revision } = job;
@@ -331,7 +349,30 @@ export class HostedAgentWorkspace {
 			this.publish({ ...this.state, creationPending: false, phase: this.state.phase === "stopping" ? "idle" : this.state.phase });
 		}
 	}
-	async run(context: ReviewContext, mode: ReviewMode, prompt: string) {
+	/** Separate from action consent: continuing grants another metered budget only. */
+	decideContinuation = (id: string, accepted: boolean) => {
+		if (!this.continuation || this.continuation.id !== id || this.state.phase !== "awaiting_continue") return false;
+		this.continuation.resolve(accepted === true);
+		return true;
+	};
+	private requestContinuation = (prompt: AgentContinuation, signal: AbortSignal) => {
+		if (signal.aborted || this.continuation || !this.active || this.state.phase !== "running") return Promise.resolve(false);
+		return new Promise<boolean>(resolve => {
+			const cancel = () => finish(false);
+			const finish = (accepted: boolean) => {
+				if (this.continuation?.id !== prompt.id) return;
+				this.continuation = null;
+				signal.removeEventListener("abort", cancel);
+				if (this.state.pendingContinuation?.id === prompt.id)
+					this.publish({ ...this.state, phase: "running", pendingContinuation: undefined });
+				resolve(accepted && !signal.aborted);
+			};
+			this.continuation = { id: prompt.id, resolve: finish };
+			signal.addEventListener("abort", cancel, { once: true });
+			this.publish({ ...this.state, phase: "awaiting_continue", pendingContinuation: prompt });
+		});
+	};
+	async run(context: ReviewContext, mode: ReviewMode, prompt: string, budget?: AgentBudget) {
 		if (!this.state.executionEnabled || !this.state.models.includes(context.model) || !this.state.workspace || this.state.quarantined || this.state.requiresReset) return;
 		const key = JSON.stringify([context.model, context.inputContextTokens, context.sessionUuid, context.compactionMode, context.thinkingLevel, mode]);
 		if (this.conversationKey && this.conversationKey !== key) { this.publish({ ...this.state, error: "Start a fresh sandbox before changing this conversation's model, context or mode. Previous permissions are never transferred." }); return; }
@@ -343,16 +384,19 @@ export class HostedAgentWorkspace {
 		const services = new HostedAgentServices(workspace, models, this.consent, this.io, value => this.discard(value), this.questions, normalizeToolPermissions(this.permissions));
 		let completed = false; let next: typeof this.queued = null;
 		try {
-			for await (const event of new NativeAgentLoop(services).run({ ...context }, mode, prompt, controller.signal, this.conversation)) {
+			const loop = new NativeAgentLoop(services, agentBudget(budget), this.requestContinuation);
+			for await (const event of loop.run({ ...context }, mode, prompt, controller.signal, this.conversation)) {
 				if (!this.current(controller, revision)) break;
 				if (event.kind === "finished") { this.conversation.push(event.conversationTurn); completed = true; }
+				if (event.kind === "stopped" && event.byUser && event.conversationTurn) this.conversation.push(event.conversationTurn);
 				this.publish({ ...this.state, events: [...this.state.events, event].slice(-256) });
 			}
 			if (!this.current(controller, revision)) return;
 			const final = this.state.events.at(-1);
-			this.publish({ ...this.state, phase: final?.kind === "finished" ? "complete" : "failed", pendingApproval: null, pendingQuestion: null, conversationTurns: this.conversation.length, requiresReset: !completed,
+			const declined = final?.kind === "stopped" && final.byUser;
+			this.publish({ ...this.state, phase: declined ? "ready" : final?.kind === "finished" ? "complete" : "failed", pendingApproval: null, pendingQuestion: null, conversationTurns: this.conversation.length, requiresReset: !completed && !declined,
 				workspace: services.invalidated ? null : workspace, quarantined: services.invalidated && !services.discardConfirmed ? workspace : null,
-				error: final?.kind === "stopped" ? final.message : final?.kind === "finished" ? "" : "Agent run did not record a completion." });
+				error: declined ? "" : final?.kind === "stopped" ? final.message : final?.kind === "finished" ? "" : "Agent run did not record a completion." });
 		} catch { if (this.current(controller, revision)) this.publish({ ...this.state, phase: "failed", pendingApproval: null, pendingQuestion: null, requiresReset: true,
 			workspace: services.invalidated ? null : workspace, quarantined: services.invalidated && !services.discardConfirmed ? workspace : null, error: "Agent run stopped or failed. No automatic retry was attempted." }); }
 		finally { if (this.current(controller, revision)) {
@@ -361,7 +405,7 @@ export class HostedAgentWorkspace {
 			this.state = freeze({ ...this.state, queuedPrompt: null });
 			if (!next) this.publish(this.state);
 		} }
-		if (next) await this.run(next.context, next.mode, next.prompt);
+		if (next) await this.run(next.context, next.mode, next.prompt, budget);
 	}
 	queueFollowUp(context: ReviewContext, mode: ReviewMode, prompt: string): boolean {
 		if (!this.active || !["running", "awaiting_approval", "awaiting_question"].includes(this.state.phase) || this.queued ||
@@ -388,7 +432,7 @@ export class HostedAgentWorkspace {
 		const hadWork = !!this.active || !!this.state.workspace || !!this.state.quarantined || this.state.conversationTurns > 0;
 		const workspace = this.state.workspace ?? this.state.quarantined; const revision = ++this.revision;
 		this.active?.abort(); this.active = null; this.consent.clear(); this.questions.dismiss(); this.conversation = []; this.conversationKey = null; this.queued = null;
-		this.publish({ ...this.state, phase: workspace || this.state.creationPending ? "stopping" : "idle", workspace: null, quarantined: workspace, pendingApproval: null, pendingQuestion: null, conversationTurns: 0, requiresReset: false, queuedPrompt: null, events: [],
+		this.publish({ ...this.state, phase: workspace || this.state.creationPending ? "stopping" : "idle", workspace: null, quarantined: workspace, pendingApproval: null, pendingQuestion: null, pendingContinuation: undefined, conversationTurns: 0, requiresReset: false, queuedPrompt: null, events: [],
 			...(clearCapabilities ? { models: [], executionEnabled: false } : {}), error: "" });
 		const confirmed = workspace ? await this.discard(workspace) : true;
 		if (this.revision === revision && !this.disposed) this.publish({ ...this.state, phase: this.state.creationPending ? "stopping" : confirmed ? "idle" : "failed", quarantined: confirmed ? null : workspace,

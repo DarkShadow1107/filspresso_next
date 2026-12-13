@@ -5,6 +5,7 @@ import type { Response } from "express";
 import { JwtAuthGuard } from "../common/guards/jwt-auth.guard";
 import { PlaygroundSandboxService } from "./playground-sandbox.service";
 import { PlaygroundContextService } from "./playground-context.service";
+import { PROJECT_FILE_BYTES } from "./playground-workspace-path";
 
 type Caller = { user?: { id?: number | string } };
 function identity(value: string) {
@@ -28,9 +29,11 @@ export class PlaygroundSandboxController {
 		return this.sandboxes.request(Number(req.user?.id), "GET", `/sandboxes/${identity(id)}/files`, undefined, undefined, { maxResponseBytes: 6 * 1024 * 1024 });
 	}
 	@Get(":id/file")
-	read(@Req() req: Caller, @Param("id") id: string, @Query("path") path: string) {
+	read(@Req() req: Caller, @Param("id") id: string, @Query("path") path: string, @Query("offset") offset?: string) {
 		if (typeof path !== "string" || path.length > 240) throw new BadRequestException("Invalid workspace path");
-		return this.sandboxes.request(Number(req.user?.id), "GET", `/sandboxes/${identity(id)}/file?${new URLSearchParams({ path })}`);
+		if (offset !== undefined && (typeof offset !== "string" || !/^\d{1,7}$/.test(offset) || Number(offset) > PROJECT_FILE_BYTES)) throw new BadRequestException("Invalid file offset");
+		const query = new URLSearchParams(offset === undefined ? { path } : { path, offset, limit: "131072" });
+		return this.sandboxes.request(Number(req.user?.id), "GET", `/sandboxes/${identity(id)}/file?${query}`);
 	}
 	@Put(":id/file")
 	write(@Req() req: Caller, @Param("id") id: string, @ExactPlaygroundBody() body: { path?: unknown; text?: unknown; approved?: unknown }) {

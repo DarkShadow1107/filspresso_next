@@ -253,6 +253,12 @@ try:
                 native_requests.append(body)
                 calls = [{"id": "unified_write", "name": "save_document", "arguments": '{"name":"Fixture","format":"pdf","content":"fixture-only"}'}] if body["mode"] == "build" and len(native_requests) == 1 else []
                 text = "Plan fixture answer" if body["mode"] == "plan" else "Build fixture answer"
+                if body["message"] == "Read in chunks":
+                    if not body["history"]:
+                        calls = [{"id": "read_first", "name": "read_file", "arguments": '{"path":"settings.cfg"}'}]
+                    else:
+                        assert "next chunk" in body["history"][0]["tool_results"][0]["content"]
+                        text = "Continued with the saved chunk."
                 if body["message"] == "Create a PDF":
                     if not body["history"]:
                         assert json.loads(body["conversation"][-1]["history"][0]["tool_results"][0]["content"])["refused"]
@@ -264,7 +270,10 @@ try:
                         "action_tickets": [{"tool_call_id": c["id"], "token": "e30." + "a" * 43, "expires_at": 4102444800} for c in calls]}
             elif path.endswith("/execute"):
                 executions.append(body)
-                if body["approved"]:
+                if body["call"]["id"] == "read_first":
+                    data = {**challenge, "status": "complete", "executed": True,
+                            "result": {"stdout": "next chunk", "stderr": "", "exitCode": 0, "timedOut": False, "truncated": False, "durationMs": 1}}
+                elif body["approved"]:
                     assert body["call"]["id"] == "save_pdf"
                     receipt = {"id": document_id, "name": "Report", "content_bytes": 13, "format": "pdf"}
                     data = {**challenge, "status": "complete", "executed": True,
@@ -272,7 +281,7 @@ try:
                 else:
                     data = {**challenge, "status": "declined", "executed": False}
             else:
-                challenge.update(actionId=str(uuid.uuid4()), toolCallId=body["call"]["id"])
+                challenge.update(actionId=str(uuid.uuid4()), toolCallId=body["call"]["id"], requiresApproval=body["call"]["name"] != "read_file")
                 data = challenge
             if path.endswith("/turn") and body["message"] == "Create a PDF" and not body["history"]:
                 pending_turns.append((route, data))
@@ -389,6 +398,25 @@ try:
             page.wait_for_timeout(50)
         assert len(native_requests) > follow_up_before, native_requests
         assert "Follow up on the repository" in native_requests[follow_up_before]["message"]
+        expect(page.get_by_role("button", name="Stop generation")).to_have_count(0)
+        page.get_by_role("button", name="Settings", exact=True).click()
+        page.get_by_role("button", name="Tools", exact=True).click()
+        page.get_by_label("Agent turns", exact=True).select_option("1")
+        page.get_by_label("Tool calls", exact=True).select_option("3")
+        page.get_by_role("button", name="Save settings").click()
+        assert page.evaluate("JSON.parse(localStorage.filspresso_playground_preferences_v2).agentBudget") == {"maxTurns": 1, "maxCalls": 3}
+        page.get_by_role("button", name="Back to chat").click()
+        page.get_by_label("Message", exact=True).fill("Read in chunks")
+        before = len(native_requests)
+        page.get_by_role("button", name="Send message", exact=True).click()
+        pause = page.get_by_role("region", name="Continue agent")
+        expect(pause).to_be_in_viewport()
+        assert len(native_requests) == before + 1
+        pause.get_by_role("button", name="Continue", exact=True).click()
+        expect(page.get_by_text("Continued with the saved chunk.", exact=True)).to_be_visible()
+        assert len(native_requests) == before + 2
+        assert len([item for item in executions if item["call"]["id"] == "read_first"]) == 1
+        assert sandbox_requests.count(("POST", "/api/playground/sandbox")) == 1
         page.get_by_role("button", name="New conversation", exact=True).click()
         assert errors == [], errors
         browser.close()

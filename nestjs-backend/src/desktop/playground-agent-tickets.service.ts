@@ -1,7 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import * as crypto from "crypto";
 import { parseAgentArguments, type AgentCall, type AgentReply, type AgentRequest } from "./playground-agent-contract";
-import { isAgentWorkspacePath } from "./playground-workspace-path";
+import { isAgentWorkspacePath, PROJECT_FILE_BYTES } from "./playground-workspace-path";
 import { playgroundModelFile, playgroundModelKeys } from "./text-models";
 export { isAgentWorkspacePath } from "./playground-workspace-path";
 
@@ -37,7 +37,7 @@ export function executableCall(raw: unknown, mode: "plan" | "build"): Executable
 		if (typeof args[key] !== "string") throw new Error("Invalid executable arguments.");
 	}
 	if (["list_files", "read_file"].includes(raw.name) && args.offset !== undefined &&
-		(typeof args.offset !== "number" || !Number.isInteger(args.offset) || args.offset < 0 || args.offset > (raw.name === "list_files" ? 4000 : 262_144)))
+		(typeof args.offset !== "number" || !Number.isInteger(args.offset) || args.offset < 0 || args.offset > (raw.name === "list_files" ? 4000 : PROJECT_FILE_BYTES)))
 		throw new Error("Invalid file-tool offset.");
 	const textArg = (key: string) => {
 		const value = args[key];

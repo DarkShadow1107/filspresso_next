@@ -59,9 +59,10 @@ def test_full_project_import_keeps_all_safe_text_files_without_building_a_prompt
         "repo-main/large.json": "x" * (256 * 1024 + 1),
     })
     files, skipped = read_project_archive_files(data)
-    assert [item["path"] for item in files] == [".github/workflows/check.yml", "README.md", "src/main.py"]
+    assert [item["path"] for item in files] == [".github/workflows/check.yml", "README.md", "large.json", "src/main.py"]
+    assert len(base64.b64decode(files[2]["contentBase64"])) == 256 * 1024 + 1
     assert base64.b64decode(next(item for item in files if item["path"] == "src/main.py")["contentBase64"]) == b"print('hello')"
-    assert skipped == 5
+    assert skipped == 4
 
 
 def test_full_project_import_rejects_ambiguous_paths_and_repository_limits():

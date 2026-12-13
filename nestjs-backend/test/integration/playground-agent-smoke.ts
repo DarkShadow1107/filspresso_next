@@ -53,7 +53,8 @@ async function main() {
 	const command: NativeCall = { id: "run_1", name: "run_command", arguments: '{"command":"python3 main.py"}' };
 	const questionFixture = JSON.parse(readFileSync(join(__dirname, "../../../tests/fixtures/playground-question.json"), "utf8"));
 	const question: NativeCall = { id: "question_1", name: "question", arguments: JSON.stringify(questionFixture.form) };
-	const replies = [[question], [read("read_missing")], [write], [read("still_missing")], [], [], [{ ...write, id: "write_race" }]];
+	const largeRead = { ...read("large_read"), arguments: '{"path":"app/settings.cfg","offset":269999}' };
+	const replies = [[question], [largeRead], [write], [read("still_missing")], [], [], [{ ...write, id: "write_race" }]];
 	const fetch = globalThis.fetch;
 	globalThis.fetch = async (input, init) => {
 		const target = String(input);
@@ -104,6 +105,25 @@ async function main() {
 		await pool.query(PLAYGROUND_DOCUMENTS_SCHEMA);
 		assert.equal((await actions.capabilities(42)).enabled, true);
 		const created = await sandboxes.request(42, "POST", "/sandboxes"); assert.equal(typeof created.id, "string"); workspaceId = created.id as string;
+		if (!liveModel) {
+			const path = "app/settings.cfg";
+			const source = "x".repeat(11_999) + "😀\r\n" + "界".repeat(90_000) + "end";
+			const data = Buffer.from(source);
+			await sandboxes.importGithubProject(42, workspaceId, { repository: "fixture/project", bytes: data.length, skippedFiles: 0,
+				files: [{ path, contentBase64: data.toString("base64"), bytes: data.length }] });
+			let offset = 0, assembled = "";
+			do {
+				const page = await sandboxes.request(42, "GET", `/sandboxes/${workspaceId}/file?path=${path}&offset=${offset}&limit=12000`);
+				assert.equal(page.totalBytes, data.length);
+				assert.equal(page.offset, offset);
+				const length = Buffer.byteLength(String(page.text));
+				assert.ok(length > 0 && length <= 12000);
+				assembled += page.text;
+				offset += length;
+				assert.equal(page.nextOffset, offset < data.length ? offset : null);
+			} while (offset < data.length);
+			assert.equal(assembled, source);
+		}
 		const io: HostedAgentIo = {
 			models: async () => gateway.agentModels(),
 			turn: async (request, signal) => {
@@ -148,7 +168,13 @@ async function main() {
 		const prompt = liveModel
 			? "Call save_document exactly once with name Report, format pdf and content agent-live-ok. After success, confirm briefly."
 			: "Fixture read, write and read.";
-		for await (const event of new NativeAgentLoop(services).run(context, "build", prompt)) output.push(event);
+		const pauses: number[] = [];
+		const loop = new NativeAgentLoop(services, { maxTurns: 1 }, async pause => {
+			pauses.push(pause.turns);
+			return pause.reason === "turns" && pause.turns <= 4;
+		});
+		for await (const event of loop.run(context, "build", prompt)) output.push(event);
+		assert.deepEqual(pauses, liveModel ? [1] : [1, 2, 3, 4]);
 		if (liveModel) {
 			assert.equal(output.at(-1)?.kind, "finished", JSON.stringify(output.filter(event => event.kind === "stopped")));
 			assert.ok(requests.every(request => request.tools.every(tool => tool.name !== "run_command")), "Web model requests must never expose command execution.");
@@ -175,7 +201,9 @@ async function main() {
 		}
 		assert.equal(output.at(-1)?.kind, "finished", JSON.stringify(output.at(-1))); assert.equal(charges.length, 5); assert.equal(approvals, 1); assert.equal(questionCount, 1);
 		const calls = output.filter((event): event is Extract<AgentLoopEvent, { kind: "tool.finished" }> => event.kind === "tool.finished");
-		assert.equal(calls.length, 3); assert.equal(calls[0].invocation.result.exitCode, 1);
+		assert.equal(calls.length, 3); assert.equal(calls[0].invocation.result.exitCode, 0);
+		assert.ok(calls[0].invocation.result.stdout.startsWith("界".repeat(4000)));
+		assert.match(calls[0].invocation.result.stdout, /"offset":281999/);
 		assert.equal(calls[2].invocation.result.exitCode, 1, "The workspace file must still be absent");
 		const receipt = JSON.parse(calls[1].invocation.result.stdout);
 		assert.equal(receipt.format, "pdf");
@@ -210,7 +238,7 @@ async function main() {
 		const durable = (await pool.query("SELECT kind,payload FROM playground_run_events WHERE kind LIKE 'tool.%'")).rows;
 		assert.equal(durable.filter(row => row.kind === "tool.finished").length, 4);
 		assert.doesNotMatch(JSON.stringify(durable), /signed-agent-smoke|python3 main.py|Which database|PostgreSQL|Accessibility|café/);
-		console.log("PASS: real Docker + PostgreSQL native fixture questions/read/write/read/conversation, fresh consent, metadata-only evidence, cross-account refusal and concurrent one-shot dispatch. Model/billing are fixtures, not live qualification.");
+		console.log("PASS: real Docker + PostgreSQL, large Unicode file, signed paged read, four continuations, fresh consent, metadata-only evidence, cross-account refusal and concurrent one-shot dispatch. Model/billing are fixtures.");
 	} finally {
 		if (workspaceId) { try { await sandboxes.request(42, "DELETE", `/sandboxes/${workspaceId}`); } catch { /* Outer smoke scope also removes its own workload labels. */ } }
 		globalThis.fetch = fetch; actions.onModuleDestroy(); await pool.end();

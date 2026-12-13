@@ -8,6 +8,7 @@ import { DesktopWebService } from "./desktop-web.service";
 import { sanitizeSearchResults } from "./playground-chat-tools";
 import { PlaygroundDocumentsService, InvalidDocumentInputError } from "./playground-documents.service";
 import { exportLines, type ExportFormat } from "./playground-document-export";
+import { PROJECT_FILE_BYTES } from "./playground-workspace-path";
 
 /** Small relevance window, never instructions or a substitute for the full source. */
 export function researchExcerpt(text: string, query: string, limit = 2200): string {
@@ -27,6 +28,25 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const FILE_LIST_PAGE_SIZE = 40;
 const FILE_READ_CHUNK_SIZE = 12_000;
+
+/** Leave room for the continuation and the serialized tool envelope even
+ * when escaping tabs, quotes or control characters expands the source. */
+function filePage(body: Record<string, unknown>, path: string, offset: number) {
+	const { text, totalBytes } = body;
+	if (body.path !== path || body.offset !== offset || typeof text !== "string" ||
+		typeof totalBytes !== "number" || !Number.isSafeInteger(totalBytes) || totalBytes > PROJECT_FILE_BYTES)
+		throw new Error("Invalid file read receipt.");
+	const bytes = Buffer.byteLength(text);
+	if (bytes > FILE_READ_CHUNK_SIZE || offset + bytes > totalBytes || (!bytes && offset !== totalBytes) ||
+		body.nextOffset !== (offset + bytes < totalBytes ? offset + bytes : null)) throw new Error("Invalid file range.");
+	let chunk = text;
+	while (JSON.stringify(chunk).length > 15_000) {
+		chunk = chunk.slice(0, Math.floor(chunk.length * 0.9)).replace(/[\uD800-\uDBFF]$/, "");
+	}
+	const end = offset + Buffer.byteLength(chunk);
+	if (end === totalBytes) return chunk;
+	return `${chunk}\n\n[Read bytes ${offset}–${end} of ${totalBytes}. Next: read_file ${JSON.stringify({ path, offset: end })}]`;
+}
 type ActionRow = { action_id: string; account_id: string | number; model_run_id: string; execution_run_id: string; session_uuid: string | null;
 	scope: "desktop" | "playground"; model_key: string; sandbox_id: string; tool_call_id: string; tool_name: string; arguments_sha256: string;
 	mode: "plan" | "build"; effect: "read_only" | "mutation" | "execution"; status: string; expires_at: Date | string };
@@ -179,20 +199,13 @@ export class PlaygroundAgentActionsService implements OnModuleInit, OnModuleDest
 			else if (proposal.call.name === "read_file") {
 				try {
 					const path = arg("path");
-					const body = await this.sandboxes.request(account, "GET", `/sandboxes/${row.sandbox_id}/file?${new URLSearchParams({ path })}`, undefined, signal);
-					if (body.path !== path || typeof body.text !== "string" || Buffer.byteLength(body.text, "utf8") > 262_144) throw new Error("Invalid file read receipt.");
 					const offset = typeof proposal.args.offset === "number" ? proposal.args.offset : 0;
-					if (offset > body.text.length) throw new Error("Invalid file read offset.");
-					let end = Math.min(offset + FILE_READ_CHUNK_SIZE, body.text.length);
-					if (end < body.text.length && /[\uD800-\uDBFF]/.test(body.text[end - 1] ?? "")) end--;
-					const text = body.text.slice(offset, end);
-					const continuation = end < body.text.length
-						? `\n\n[Read characters ${offset}-${end} of ${body.text.length}. Call read_file with ${JSON.stringify({ path, offset: end })} to continue.]`
-						: "";
-					result = { stdout: text + continuation, stderr: "", exitCode: 0, timedOut: false };
+					const query = new URLSearchParams({ path, offset: String(offset), limit: String(FILE_READ_CHUNK_SIZE) });
+					const body = await this.sandboxes.request(account, "GET", `/sandboxes/${row.sandbox_id}/file?${query}`, undefined, signal, { maxResponseBytes: 96 * 1024 });
+					result = { stdout: filePage(body, path, offset), stderr: "", exitCode: 0, timedOut: false };
 				} catch (error) {
 					if (!(error instanceof HttpException) || error.getStatus() !== 400) throw error;
-					result = { stdout: "", stderr: "Read refused: file is missing, binary, too large or not a regular workspace file.", exitCode: 1, timedOut: false };
+					result = { stdout: "", stderr: "Read refused. Use list_files to check the exact case-sensitive path relative to the workspace root. Only read UTF-8 text with the offset returned by the previous page. Do not retry the same failed read.", exitCode: 1, timedOut: false };
 				}
 			} else if (proposal.call.name === "list_documents") {
 				if (!this.documents) throw new Error("Account documents are unavailable.");

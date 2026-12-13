@@ -52,19 +52,24 @@ the sandbox account owner itself and sends the internal credential.
   root, 512 MB memory including swap, one CPU, 128 processes, bounded file handles.
 - `/workspace`: 64 MB tmpfs. `/tmp`: 16 MB tmpfs. Neither is a host/application mount.
 - No Docker socket, service credentials, account tokens, or application secrets in workloads.
-- Files: UTF-8, 256 KiB each; path traversal and symlink destinations are refused.
+- Direct writes and unpaged reads: UTF-8, 256 KiB each; path traversal and symlink destinations are refused.
   Writes execute as the guest user and replace files atomically. Reads use descriptor-relative
   no-follow opens, refuse nonregular files/FIFOs, and bound the actual data read even if a
   file grows; they do not use a raceable resolve/stat/read sequence.
 - Public GitHub repositories can be staged only after a separate explicit confirmation.
   Because workloads have no network, the authenticated server downloads the GitHub ZIP and
   passes a validated manifest into an empty workspace; the repository contents are not sent
-  to a model prompt. Staging includes at most 1,000 UTF-8 files, 256 KiB per file and 30 MiB
+  to a model prompt. Staging includes at most 1,000 UTF-8 files, 8 MiB per file and 30 MiB
   total. Dependency/build folders, binaries, credential-like files and oversized files are
   omitted; ZIP history is not included. This import does not grant command or edit approval.
 - Agent `list_files` returns 40 sorted paths per page (up to 4,000 workspace files); continue
-  with `nextOffset`. `read_file` returns at most 12,000 characters per chunk; continue at its
-  reported offset. The underlying readable file limit remains 256 KiB.
+  with `nextOffset`. `read_file` reads at most 12,000 UTF-8 bytes at a time from files up to
+  8 MiB. Use the exact next byte offset provided; a page can end early at a character boundary
+  or to leave room for JSON escaping. The last page has no continuation marker.
+- In **Settings → Tools**, choose 1–24 model turns and 1–48 calls per window. Plan and Build
+  pause for confirmation before exceeding either limit or renewing the output budget.
+  Continue keeps the workspace, never authorizes a tool and does not extend sandbox lifetime.
+  Stop here retains completed results; Stop and discard removes the workspace.
 - Commands: 30 seconds through Nest, 1 MiB console output. A limit violation or
   explicit stop destroys the complete workload, not just its foreground shell.
 - At most two workspaces per account and eight per broker namespace. File/command operations

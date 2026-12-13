@@ -20,7 +20,8 @@ from starlette.concurrency import run_in_threadpool
 MAX_FILE_BYTES = 20 * 1024 * 1024
 MAX_TEXT = 240_000
 MAX_PROJECT_FILES = 1000
-MAX_PROJECT_FILE_BYTES = 256 * 1024
+MAX_PREVIEW_BLOB_BYTES = 256 * 1024
+MAX_PROJECT_FILE_BYTES = 8 * 1024 * 1024
 MAX_PROJECT_TOTAL_BYTES = 30 * 1024 * 1024
 INPUT_LEVELS = (16_384, 32_768, 65_536, 131_072, 262_144)
 VISION_FILE = "LFM3-VL-2B-Q4_K_M.gguf"
@@ -483,7 +484,7 @@ async def _large_github_snapshot(owner: str, repository: str) -> tuple[str, list
         tree = json.loads(await read("trees/HEAD?recursive=1", 6 * 1024 * 1024))
         files = {item["path"]: item["sha"] for item in tree["tree"]
                  if item["type"] == "blob" and item["mode"] in {"100644", "100755"}
-                 and 0 < item.get("size", 0) <= MAX_PROJECT_FILE_BYTES
+                 and 0 < item.get("size", 0) <= MAX_PREVIEW_BLOB_BYTES
                  and re.fullmatch("[a-f0-9]{40}", item["sha"]) and _safe_project_path(item["path"])
                  and not SKIP_PARTS.intersection(PurePosixPath(item["path"]).parts)}
         names = sorted(files, key=_snapshot_priority)
@@ -491,7 +492,7 @@ async def _large_github_snapshot(owner: str, repository: str) -> tuple[str, list
         selected = names[:12]
         blobs = []
         for start in range(0, len(selected), 4):
-            blobs.extend(await asyncio.gather(*(read(f"blobs/{files[name]}", MAX_PROJECT_FILE_BYTES)
+            blobs.extend(await asyncio.gather(*(read(f"blobs/{files[name]}", MAX_PREVIEW_BLOB_BYTES)
                                                 for name in selected[start:start + 4])))
         text, warnings = _snapshot(names, zip(selected, blobs))
         return text, ["Large repository: only a partial file list and selected files are attached.", *warnings]

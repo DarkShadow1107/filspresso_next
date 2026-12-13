@@ -55,7 +55,7 @@ export default function PlaygroundRuntime({ open }: { open: boolean }) {
 	});
 	return <section id="pgw-manual-workspace" className="pgw-runtime" hidden={!open} aria-label="Hosted file workspace">
 		<header><h2>Manual workspace</h2><span>{sandbox ? "Hosted sandbox ready" : "Not started"}</span></header>
-		<details className="pgw-runtime-limits"><summary>Offline temporary files · no code execution</summary><p>The web Playground can read and edit temporary workspace files, but cannot run code or commands. The workspace expires after 15 idle minutes or one hour total; download files you need to keep.</p></details>
+		<details className="pgw-runtime-limits"><summary>Offline temporary files · no code execution</summary><p>The web Playground can read and edit temporary workspace files, but cannot run code or commands. The manual editor opens files up to 256 KiB; Plan and Build read larger repository files in chunks. The workspace expires after 15 idle minutes or one hour total; download files you need to keep.</p></details>
 		<div className="pgw-runtime-actions">
 			{!sandbox ? <button type="button" className="pgw-outlined-button" disabled={busy} onClick={start}>Start hosted sandbox</button> : <><button type="button" className="pgw-outlined-button" disabled={busy} onClick={stop}>Stop and discard sandbox</button><button type="button" className="pgw-text-button" disabled={busy} onClick={() => perform(() => refresh(sandbox.id))}>Refresh files</button></>}
 		</div>

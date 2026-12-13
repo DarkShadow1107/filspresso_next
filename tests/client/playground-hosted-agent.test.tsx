@@ -84,6 +84,90 @@ test("Build waits for fresh exact consent, reports denial, then executes only th
 	assert.ok(state.workspace.getSnapshot().events.some(event => event.kind === "tool.finished" && event.invocation.refused)); await state.workspace.stop();
 });
 
+test("a call limit pauses within a batch, cannot approve a save, and never replays an action", async () => {
+	const state = setup();
+	state.replies.push(response([{ id: "read", name: "read_file", arguments: '{"path":"main.py"}' }, write]), response());
+	await state.workspace.check(); await state.workspace.startSandbox();
+	const running = state.workspace.run(context, "build", "Create a report", { maxTurns: 3, maxCalls: 1 });
+	const pause = (await waitFor(state.workspace, s => s.phase === "awaiting_continue")).pendingContinuation!;
+	assert.equal(pause.reason, "calls");
+	assert.equal(state.challenges.size, 1);
+	assert.equal(state.workspace.decide(pause.id, true), false);
+	assert.equal(state.workspace.decideContinuation("stale", true), false);
+	assert.equal(state.workspace.decideContinuation(pause.id, true), true);
+	assert.equal(state.workspace.decideContinuation(pause.id, true), false);
+	const approval = (await waitFor(state.workspace, s => !!s.pendingApproval)).pendingApproval!;
+	assert.equal(approval.call.id, write.id);
+	state.workspace.decide(approval.id, true);
+	const next = (await waitFor(state.workspace, s => !!s.pendingContinuation)).pendingContinuation!;
+	assert.equal(next.calls, 2);
+	state.workspace.decideContinuation(next.id, true);
+	await running;
+	assert.equal(state.workspace.getSnapshot().phase, "complete");
+	assert.equal(state.posts.filter(p => p.path.endsWith("/execute")).length, 2);
+	await state.workspace.stop();
+});
+
+test("a proposal that expired during a pause is paired with a refusal and never dispatched", async t => {
+	const state = setup();
+	const now = Date.now();
+	const clock = t.mock.method(Date, "now", () => now);
+	state.replies.push(response([{ id: "read", name: "read_file", arguments: '{"path":"main.py"}' }, write]), response());
+	await state.workspace.check(); await state.workspace.startSandbox();
+	const running = state.workspace.run(context, "build", "Create a report", { maxTurns: 3, maxCalls: 1 });
+	const pause = (await waitFor(state.workspace, s => !!s.pendingContinuation)).pendingContinuation!;
+	clock.mock.mockImplementation(() => now + 310_000);
+	state.workspace.decideContinuation(pause.id, true);
+	const next = (await waitFor(state.workspace, s => !!s.pendingContinuation)).pendingContinuation!;
+	state.workspace.decideContinuation(next.id, true);
+	await running;
+	assert.equal(state.challenges.size, 1);
+	const event = state.workspace.getSnapshot().events.at(-1);
+	assert.ok(event?.kind === "finished");
+	assert.match(event.conversationTurn.history[0].tool_results[1].content, /expired/);
+	await state.workspace.stop();
+});
+
+test("stopping within a batch retains only completed pairs for a follow-up", async () => {
+	const state = setup();
+	state.replies.push(response([{ id: "read", name: "read_file", arguments: '{"path":"main.py"}' }, write]));
+	await state.workspace.check(); await state.workspace.startSandbox();
+	const running = state.workspace.run(context, "build", "Create a report", { maxTurns: 3, maxCalls: 1 });
+	const pause = (await waitFor(state.workspace, s => !!s.pendingContinuation)).pendingContinuation!;
+	state.workspace.decideContinuation(pause.id, false);
+	await running;
+	assert.ok(state.workspace.continueActiveThread());
+	state.io.turn = async request => {
+		const group = request.conversation![0].history[0];
+		assert.deepEqual(group.tool_calls.map(call => call.id), ["read"]);
+		assert.deepEqual(group.tool_results.map(result => result.tool_call_id), ["read"]);
+		return response();
+	};
+	await state.workspace.run(context, "build", "Summarize what you read");
+	assert.equal(state.workspace.getSnapshot().phase, "complete");
+	assert.equal(state.challenges.size, 1);
+	await state.workspace.stop();
+});
+
+test("declining a turn extension leaves the workspace reusable; discard cancels a stale prompt", async () => {
+	for (const discard of [true, false]) {
+		const state = setup();
+		state.replies.push(response([{ id: "read", name: "read_file", arguments: '{"path":"main.py"}' }]), response());
+		await state.workspace.check(); await state.workspace.startSandbox();
+		const running = state.workspace.run(context, "plan", "Read", { maxTurns: 1, maxCalls: 2 });
+		const pause = (await waitFor(state.workspace, s => !!s.pendingContinuation)).pendingContinuation!;
+		assert.equal(pause.reason, "turns");
+		if (discard) await state.workspace.stop(true);
+		else state.workspace.decideContinuation(pause.id, false);
+		await running;
+		assert.equal(state.replies.length, 1);
+		assert.equal(state.workspace.decideContinuation(pause.id, true), false);
+		assert.equal(state.workspace.getSnapshot().requiresReset, false);
+		assert.equal(state.workspace.getSnapshot().workspace?.id, discard ? undefined : sandboxId);
+		await state.workspace.stop();
+	}
+});
+
 test("Plan reads use a signed one-shot server action without a mutation consent prompt", async () => {
 	const state = setup(); state.replies.push(response([{ id: "read_1", name: "read_file", arguments: '{"path":"main.py"}' }]), response());
 	await state.workspace.check(); await state.workspace.startSandbox(); await state.workspace.run(context, "plan", "Read.");

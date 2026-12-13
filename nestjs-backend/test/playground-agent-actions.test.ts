@@ -18,6 +18,7 @@ import type { PlaygroundRunEventsService } from "../src/desktop/playground-run-e
 import type { BillingService } from "../src/billing/billing.service";
 import type { AddonsService } from "../src/billing/addons.service";
 import type { AgentCall, AgentRequest, AgentReply } from "../src/desktop/playground-agent-contract";
+import type { PlaygroundDocumentsService } from "../src/desktop/playground-documents.service";
 import { DesktopWebService } from "../src/desktop/desktop-web.service";
 
 const fixture = JSON.parse(readFileSync(join(__dirname, "../../tests/fixtures/playground-agent.json"), "utf8"));
@@ -33,7 +34,7 @@ async function enabled(work: () => Promise<void>) {
 	Object.assign(process.env, values);
 	try { await work(); } finally { for (const key of Object.keys(values)) { if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key]; } }
 }
-function setup(web?: DesktopWebService, documents?: Record<string, any>) {
+function setup(web?: DesktopWebService, documents?: Record<string, unknown>) {
 	const tickets = new PlaygroundAgentTicketsService(); const rows: Array<Record<string, unknown>> = []; const sql: Array<{ text: string; values: unknown[] }> = [];
 	let failClaim = false, failCommit = false; const calls: string[] = []; const recorded: Array<{ kind: string; options: unknown }> = [];
 	const pool = { query: async (text: string, values: unknown[] = []) => {
@@ -58,7 +59,8 @@ function setup(web?: DesktopWebService, documents?: Record<string, any>) {
 		return { rows: [] };
 	} };
 	const broker = {
-		request: async (_account: number, method: string, path: string, body?: unknown, _signal?: AbortSignal) => {
+		request: async (_account: number, method: string, path: string, body?: unknown, signal?: AbortSignal) => {
+			void signal;
 			calls.push(method + " " + path);
 			if (path === "/health") return { available: true, location: "hosted-docker", network: "disabled", policyVersion: 2, descendantPolicy: "freeze-check-discard" };
 			if (method === "DELETE") return { stopped: true };
@@ -76,7 +78,7 @@ function setup(web?: DesktopWebService, documents?: Record<string, any>) {
 		calls.push("SAVE");
 		return { id: "00000000-0000-4000-8000-000000000011", name: "Report", content_bytes: 21 };
 	} };
-	const service = new PlaygroundAgentActionsService({ getPool: () => pool } as unknown as DatabaseService, tickets, broker as unknown as PlaygroundSandboxService, events, web, store as any);
+	const service = new PlaygroundAgentActionsService({ getPool: () => pool } as unknown as DatabaseService, tickets, broker as unknown as PlaygroundSandboxService, events, web, store as unknown as PlaygroundDocumentsService);
 	const prepare = async (call = write) => {
 		const { request, reply } = build(call); const ticket = tickets.issue(42, request, reply, runId, call.name === "run_command" ? "desktop" : "playground")[0].token;
 		return service.prepare(42, { ticket, sandboxId, call });
@@ -256,7 +258,13 @@ test("workspace listing pages through the complete sorted file tree", async () =
 
 test("large workspace files are read in bounded, repeatable chunks", async () => enabled(async () => {
 	const state = setup(); const text = "a".repeat(20_000);
-	state.broker.request = async (_account, _method, path) => path.includes("/file?") ? { path: "src/main.py", text } : { id: sandboxId, location: "hosted-docker", policyVersion: 2 };
+	state.broker.request = async (_account, _method, path) => {
+		if (!path.includes("/file?")) return { id: sandboxId, location: "hosted-docker", policyVersion: 2 };
+		const query = new URL(path, "http://broker").searchParams;
+		assert.equal(query.get("limit"), "12000");
+		const offset = Number(query.get("offset"));
+		return { path: "src/main.py", offset, text: text.slice(offset, offset + 12000), nextOffset: offset ? null : 12000, totalBytes: text.length };
+	};
 	const firstCall: AgentCall = { id: "read_chunk_1", name: "read_file", arguments: '{"path":"src/main.py"}' };
 	const first = await state.prepare(firstCall);
 	const firstResult = await state.service.execute(42, first.actionId, { approved: true, sandboxId, call: firstCall });
@@ -266,7 +274,7 @@ test("large workspace files are read in bounded, repeatable chunks", async () =>
 	const second = await state.prepare(secondCall);
 	const secondResult = await state.service.execute(42, second.actionId, { approved: true, sandboxId, call: secondCall });
 	assert.equal(secondResult.result.stdout, "a".repeat(8_000));
-	assert.throws(() => executableCall({ ...secondCall, arguments: '{"path":"src/main.py","offset":262145}' }, "plan"));
+	assert.throws(() => executableCall({ ...secondCall, arguments: '{"path":"src/main.py","offset":8388609}' }, "plan"));
 }));
 
 test("private document reads and approved downloads stay account scoped", async () => enabled(async () => {

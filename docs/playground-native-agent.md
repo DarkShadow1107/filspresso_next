@@ -203,7 +203,12 @@ workspace, ownership, mode and fresh consent boundaries.
 
 The contract permits 32 tools/parameters, 23 history groups, 8 calls per group, 48 distinct
 calls, 16 KiB argument strings, 262,144 context characters and 16,384 output tokens per
-turn. Request/completion JSON is capped at 1 MiB; native template/tokenizer responses at
+turn. The web hosted workspace additionally accepts a client-selected window of 1–24 model
+turns and 1–48 calls. Plan and Build pause before exceeding either window, renewing the
+output budget, or compacting native history; **Continue** retains the workspace and extends
+only that metered window. It is not tool consent, never replays a completed action, and does
+not extend sandbox lifetime. **Stop here** keeps completed paired results for a follow-up;
+**Stop and discard** removes the workspace. Request/completion JSON is capped at 1 MiB; native template/tokenizer responses at
 4 MiB. Tokenization includes tools and paired history and reserves output room separately.
 Agent context compaction is described below; uncompactable current inputs are rejected
 without dropping instructions or splitting native call/result pairs. Admission/tokenization/inference share a 120-second AI
@@ -297,8 +302,9 @@ purges; otherwise a still-live ticket could become reusable. Transcript/tool tex
 `tool.proposed` records call ID, name, argument byte count, mode and `executed: false`.
 The ledger does not store argument/source contents or tool-result text. Client history is
 untrusted model input, not verified execution; this endpoint does not record client-asserted
-approvals or outcomes as facts. Each model turn has its own replayable run ID. Whole-agent
-run resumption/checkpointing is not implemented.
+approvals or outcomes as facts. Each model turn has its own replayable run ID. Continuation
+keeps an in-memory completed run after explicit confirmation; durable whole-agent resumption
+after a reload, crash or process change is not implemented.
 
 The UI exposes ordinary chat, manual hosted workspaces, proposal-only review and a separate
 conditionally executable **web** Plan/Build workspace. The bounded web core lives in
@@ -306,7 +312,9 @@ conditionally executable **web** Plan/Build workspace. The bounded web core live
 Plan/Build tools, validated per-turn receipts, paired history, whole-batch checks, hard
 bounds, cancellation and quarantine compose with `HostedAgentServices` only in that gated
 surface. Run checks with `npm run test:playground-agent-loop` and
-`npm run test:playground-hosted-agent`.
+`npm run test:playground-hosted-agent`. Hosted repository staging accepts at most 1,000
+UTF-8 files, 8 MiB per file and 30 MiB total; `read_file` pages at most 12,000 UTF-8 bytes
+at a time using the exact returned byte offset.
 
 Local one-shot consent coordinators are `playgroundAgentConsent.ts` and desktop
 `AgentConsentQueue.cs`. They expose one immutable exact-action challenge, accept a matching

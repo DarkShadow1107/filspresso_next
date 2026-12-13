@@ -27,7 +27,21 @@ export function InlineAgentWorkspace({ workspace, model, mode, busy }: { workspa
 
 export function AgentInteractions({ workspace }: { workspace: HostedAgentWorkspace }) {
 	const state = React.useSyncExternalStore(workspace.subscribe, workspace.getSnapshot, workspace.getSnapshot);
-	return <>{state.pendingApproval && <FreshActionApproval key={state.pendingApproval.id} approval={state.pendingApproval} decide={workspace.decide} />}{state.pendingQuestion && <PlaygroundAgentQuestion key={state.pendingQuestion.id} challenge={state.pendingQuestion} answer={workspace.answer} />}</>;
+	const pause = state.pendingContinuation;
+	const reason = { turns: "Turn limit reached", calls: "Tool call limit reached", tokens: "Output budget reached", context: "Context window full" };
+	return <>
+		{pause && <section key={pause.id} className="pgw-recorded-event pgw-tool-approval" aria-label="Continue agent" aria-live="polite">
+			<h2>{reason[pause.reason]} · Continue?</h2>
+			<p>Used so far: {pause.turns} {pause.turns === 1 ? "turn" : "turns"} and {pause.calls} tool {pause.calls === 1 ? "call" : "calls"}. Continue in this workspace with the same limits ({pause.maxTurns} {pause.maxTurns === 1 ? "turn" : "turns"}, {pause.maxCalls} tool {pause.maxCalls === 1 ? "call" : "calls"}).</p>
+			{pause.rolling && <p>As context fills up during this run, the agent will keep recent results and use shorter excerpts of older activity.</p>}
+			<footer><small>Model usage is metered. Tool permissions still apply.</small>
+				<button type="button" className="pgw-text-button" onClick={() => workspace.decideContinuation(pause.id, false)}>Stop here</button>
+				<button type="button" className="pgw-primary-button" onClick={() => workspace.decideContinuation(pause.id, true)}>Continue</button>
+			</footer>
+		</section>}
+		{state.pendingApproval && <FreshActionApproval key={state.pendingApproval.id} approval={state.pendingApproval} decide={workspace.decide} />}
+		{state.pendingQuestion && <PlaygroundAgentQuestion key={state.pendingQuestion.id} challenge={state.pendingQuestion} answer={workspace.answer} />}
+	</>;
 }
 
 /** Keyed by a fresh challenge. The local latch prevents repeated clicks while the queue
@@ -65,7 +79,7 @@ export default function PlaygroundAgentWorkspace({ context, initialMode = "plan"
 	const [workspace] = React.useState(() => new HostedAgentWorkspace());
 	const state = React.useSyncExternalStore(workspace.subscribe, workspace.getSnapshot, workspace.getSnapshot);
 	const [mode, setMode] = React.useState<ReviewMode>(initialMode); const [prompt, setPrompt] = React.useState("");
-	const busy = ["checking", "creating", "inspecting", "running", "awaiting_approval", "awaiting_question", "stopping"].includes(state.phase);
+	const busy = ["checking", "creating", "inspecting", "running", "awaiting_approval", "awaiting_question", "awaiting_continue", "stopping"].includes(state.phase);
 	React.useEffect(() => () => { void workspace.stop(true); }, [workspace, context.model, context.inputContextTokens, context.sessionUuid, context.compactionMode]);
 	React.useEffect(() => {
 		const identity = () => { try { const value = readAccountSession(); return value?.email || value?.username || null; } catch { return null; } };
@@ -87,7 +101,7 @@ export default function PlaygroundAgentWorkspace({ context, initialMode = "plan"
 			{(busy || state.workspace || state.quarantined) && <button type="button" className="pgw-outlined-button" disabled={state.phase === "stopping"} onClick={() => void workspace.stop()}>{state.quarantined ? "Retry discard" : "Stop and discard sandbox"}</button>}
 			{state.conversationTurns > 0 && <button type="button" className="pgw-text-button" disabled={busy || state.requiresReset || !!state.quarantined} title="Retains project files; resets context and unlocks mode selection" onClick={() => { if (workspace.newConversation()) setPrompt(""); }}>New conversation</button>}
 		</div>
-		<p role="status" className="pgw-status-line">{state.phase === "checking" ? "Checking availability…" : state.phase === "creating" ? "Creating an isolated workspace…" : state.phase === "running" ? "Working · metered model turns" : state.phase === "awaiting_question" ? "Waiting for your answer · not execution approval" : state.phase === "awaiting_approval" ? "Review the proposed action below. Nothing runs before approval." : state.phase === "stopping" ? "Discarding workspace…" : state.workspace ? "Ready" : state.executionEnabled ? "Start a workspace to continue." : "Check availability to see whether this server supports hosted execution."}</p>
+		<p role="status" className="pgw-status-line">{state.phase === "checking" ? "Checking availability…" : state.phase === "creating" ? "Creating an isolated workspace…" : state.phase === "running" ? "Working · metered model turns" : state.phase === "awaiting_continue" ? "Paused · waiting for your decision" : state.phase === "awaiting_question" ? "Waiting for your answer · not execution approval" : state.phase === "awaiting_approval" ? "Review the proposed action below. Nothing runs before approval." : state.phase === "stopping" ? "Discarding workspace…" : state.workspace ? "Ready" : state.executionEnabled ? "Start a workspace to continue." : "Check availability to see whether this server supports hosted execution."}</p>
 		{state.error && <p role="alert">{state.error}</p>}
 		{state.workspace && <PlaygroundProjectPanel key={state.workspace.id} workspace={workspace} busy={busy} />}
 		<form onSubmit={event => { event.preventDefault(); void workspace.run(context, mode, prompt); }}>
@@ -97,8 +111,7 @@ export default function PlaygroundAgentWorkspace({ context, initialMode = "plan"
 			{state.queuedPrompt && <><p>Queued after successful completion only: {state.queuedPrompt}</p><button type="button" className="pgw-text-button" onClick={workspace.cancelQueued}>Cancel queued follow-up</button></>}
 		</form>
 		{state.requiresReset && <p role="alert">This run did not complete. Stop and discard before starting fresh; partial execution history is not silently reused.</p>}
-		{state.pendingApproval && <FreshActionApproval key={state.pendingApproval.id} approval={state.pendingApproval} decide={workspace.decide} />}
-		{state.pendingQuestion && <PlaygroundAgentQuestion key={state.pendingQuestion.id} challenge={state.pendingQuestion} answer={workspace.answer} />}
+		<AgentInteractions workspace={workspace} />
 		<ol className="pgw-recorded-events" aria-label="Agent activity and tool output">{state.events.map((event, index) => {
 			const download = event.kind === "tool.finished" && savedDownload(event.invocation);
 			return <li key={index} className="pgw-recorded-event">
@@ -111,6 +124,6 @@ export default function PlaygroundAgentWorkspace({ context, initialMode = "plan"
 								event.kind === "finished" ? <p>Run finished · {event.turns} model turns / {event.calls} tools · {event.usage.completion_tokens} generated tokens</p> : <p>{event.message}</p>}
 			{download && <DocumentDownload document={download} />}
 		</li>; })}</ol>
-		<details className="pgw-advanced"><summary>Workspace safety & limits</summary><p>Files are temporary. Leaving this view, switching conversation/model/context, or changing accounts cancels pending work and discards this sandbox. Nothing is applied to your original project. Recorded activity retains bounded metadata, not source files, arguments or tool output from these actions.</p><p>Plan permits reads only. Tool settings can allow, ask for, or deny file/document and web actions; server action and sandbox gates still apply. Web agents cannot execute commands. Clarification is not approval. Documents are private to the signed-in account. Hosted inference and compaction summaries are metered; 24 model turns, 48 tools and 16,384 generated tokens are technical limits, not a financial spend ceiling. Chat history and sources are not imported automatically. This server must have a qualified model, broker and signed action transport enabled.</p></details>
+		<details className="pgw-advanced"><summary>Workspace safety & limits</summary><p>Files are temporary. Leaving this view, switching conversation/model/context, or changing accounts cancels pending work and discards this sandbox. Nothing is applied to your original project. Recorded activity retains bounded metadata, not source files, arguments or tool output from these actions.</p><p>Plan permits reads only. Tool settings can allow, ask for, or deny file/document and web actions; server action and sandbox gates still apply. Web agents cannot execute commands. Clarification is not approval. Documents are private to the signed-in account. Hosted inference and compaction summaries are metered. The agent asks before continuing past its turn, call or output budget. Chat history and sources are not imported automatically. This server must have a qualified model, broker and signed action transport enabled.</p></details>
 	</section>;
 }

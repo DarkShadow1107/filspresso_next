@@ -6,7 +6,7 @@ import type { AgentLoopEvent, AgentWorkspace } from "./playgroundAgentLoop";
  * `act` still asks the one-shot consent service and the sandbox adapter for every
  * mutation/execution/web call, and a graph transition cannot manufacture consent.
  */
-export type AgentGraphOutcome = "continue" | "finish" | "stop";
+export type AgentGraphOutcome = "continue" | "finish" | "stop" | "checkpoint";
 
 export type AgentGraphState = {
 	base: NativeAgentRequest | null;
@@ -87,7 +87,7 @@ export async function buildAgentGraph(nodes: AgentGraphNodes): Promise<CompiledA
 	const afterPrepare = (state: AgentGraphState) => state.outcome === "stop" ? "stop" : "model";
 	const afterModel = (state: AgentGraphState) => state.outcome === "stop" ? "stop" : "validate";
 	const afterValidate = (state: AgentGraphState) => state.outcome === "finish" ? "finish" : state.outcome === "stop" ? "stop" : "act";
-	const afterAct = (state: AgentGraphState) => state.outcome === "stop" ? "stop" : "model";
+	const afterAct = (state: AgentGraphState) => state.outcome === "stop" ? "stop" : state.outcome === "checkpoint" ? "checkpoint" : "model";
 	const graph = new StateGraph(State)
 		.addNode("prepare", wrap(nodes.prepare))
 		.addNode("model", wrap(nodes.model))
@@ -99,7 +99,7 @@ export async function buildAgentGraph(nodes: AgentGraphNodes): Promise<CompiledA
 		.addConditionalEdges("prepare", afterPrepare, { model: "model", stop: "stop" })
 		.addConditionalEdges("model", afterModel, { validate: "validate", stop: "stop" })
 		.addConditionalEdges("validate", afterValidate, { act: "act", finish: "finish", stop: "stop" })
-		.addConditionalEdges("act", afterAct, { model: "model", stop: "stop" })
+		.addConditionalEdges("act", afterAct, { model: "model", stop: "stop", checkpoint: END })
 		.addEdge("finish", END)
 		.addEdge("stop", END)
 		.compile();
