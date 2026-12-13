@@ -61,7 +61,7 @@ public partial class App : Application
         }
     }
 
-    private static void RecordFailure(Exception error)
+    internal static void RecordFailure(Exception error)
     {
         try
         {

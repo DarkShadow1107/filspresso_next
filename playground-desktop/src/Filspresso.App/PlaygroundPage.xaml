@@ -144,7 +144,7 @@
                                 </MenuFlyout></Button.Flyout>
                             </Button>
                             <ToggleButton x:Name="ThinkingButton" Grid.Column="4" Padding="8,4" Click="OnThinkingChanged" VerticalAlignment="Center" AutomationProperties.Name="Thinking mode" ToolTipService.ToolTip="Thinking mode"><local:SharedIcon IconName="brain" Width="18" Height="18" /></ToggleButton>
-                            <local:ChoicePicker x:Name="ChatModePicker" Grid.Column="3" Options="Chat|Plan|Build" SelectedIndex="0" SelectionChanged="OnChatModeChanged" AutomationProperties.Name="Playground mode" HorizontalAlignment="Left" />
+                            <local:ChoicePicker x:Name="ChatModePicker" Grid.Column="3" Options="Chat|Plan|Build" SelectionChanged="OnChatModeChanged" AutomationProperties.Name="Playground mode" HorizontalAlignment="Left" />
                             <local:ChoicePicker x:Name="ModelBox" Grid.Column="5" MaxWidth="200" SelectionChanged="OnModelChanged" DisplayMemberPath="Label" FontSize="11" VerticalAlignment="Center" AutomationProperties.Name="Model" />
                             <Grid Grid.Column="6">
                                 <Button x:Name="SendButton" Width="36" Height="36" Padding="0" CornerRadius="18" Click="OnSend" IsEnabled="False" Background="{StaticResource FilspressoAccent}" Foreground="{StaticResource FilspressoAccentText}" AutomationProperties.Name="Send message"><local:SharedIcon IconName="send" Tone="dark" /></Button>

@@ -55,6 +55,53 @@ public sealed class AgentConversationSessionTests
         Assert.Equal(2, session.Snapshot.CompletedTurns); Assert.Null(session.Snapshot.QueuedMessage);
     }
     [Fact]
+    public async Task ActiveThreadContinuationKeepsCompletedToolGroups()
+    {
+        var services = ReadFileServices(); using var session = new AgentConversationSession(services);
+        await session.SendAsync(Turn);
+        var visible = new[] { new AgentConversationTurn(Turn.UserMessage, "Reading\n\nRead it", Array.Empty<AgentExchange>()) };
+        Assert.True(session.ContinueActiveThread(Turn with { UserMessage = "Follow-up", Conversation = visible }));
+        await session.SendAsync(Turn with { UserMessage = "Follow-up" });
+        var kept = Assert.Single(services.Requests[2].Turn.Conversation);
+        var exchange = Assert.Single(kept.History);
+        Assert.Equal("read_1", Assert.Single(exchange.Invocations).Call.Id);
+        Assert.Equal("file contents", exchange.Invocations[0].Result.StandardOutput);
+        Assert.Equal(Turn.UserMessage, kept.UserMessage);
+    }
+    [Fact]
+    public async Task ActiveThreadContinuationRefusesChangedTranscriptAndModel()
+    {
+        var services = ReadFileServices(); using var session = new AgentConversationSession(services);
+        await session.SendAsync(Turn);
+        var edited = new[] { new AgentConversationTurn("Edited request", "Read it", Array.Empty<AgentExchange>()) };
+        Assert.False(session.ContinueActiveThread(Turn with { UserMessage = "Follow-up", Conversation = edited }));
+        Assert.True(session.ContinueFromTranscript(edited));
+        await session.SendAsync(Turn with { UserMessage = "Follow-up" });
+        var imported = Assert.Single(services.Requests[2].Turn.Conversation);
+        Assert.Equal("Edited request", imported.UserMessage); Assert.Empty(imported.History);
+        var current = new[] {
+            new AgentConversationTurn("Edited request", "Read it", Array.Empty<AgentExchange>()),
+            new AgentConversationTurn("Follow-up", "Read it", Array.Empty<AgentExchange>()) };
+        Assert.False(session.ContinueActiveThread(Turn with { ModelKey = "other", UserMessage = "Next", Conversation = current }));
+        Assert.True(session.ContinueFromTranscript(current));
+        await session.SendAsync(Turn with { ModelKey = "other", UserMessage = "Next" });
+        Assert.All(services.Requests[3].Turn.Conversation, turn => Assert.Empty(turn.History));
+    }
+    private static Services ReadFileServices()
+    {
+        var services = new Services
+        {
+            Workspace = new(Guid.NewGuid(), CodeLocation.Inspection),
+            Tools = new[] { new ToolDefinition("read_file", "Read a file",
+                new ToolArgumentSchema(new Dictionary<string, ToolParameter> { ["path"] = new(ToolParameterKind.String) }), ToolEffect.ReadOnly) }
+        };
+        services.OnSend = (request, _) => Task.FromResult<AgentModelReply>(request.Turn.UserMessage == Turn.UserMessage && request.History.Count == 0
+            ? new AgentModelReply.Completed("Reading", new TokenUsage(20, 4), new[] { new ToolCall("read_1", "read_file", "{\"path\":\"a.txt\"}") }, AgentFinishReason.ToolCalls)
+            : Answer("Read it"));
+        services.OnInvoke = _ => Task.FromResult(new ToolResult(0, "file contents", string.Empty, TimeSpan.Zero, false));
+        return services;
+    }
+    [Fact]
     public async Task SharedTranscriptChangesModeWithoutReplayingToolsOrRestoringApproval()
     {
         var services = new Services(); using var session = new AgentConversationSession(services);

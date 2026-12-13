@@ -266,8 +266,12 @@ public sealed partial class AgentWorkspacePage : UserControl, IDisposable
     public async Task SendFromComposerAsync(string prompt, IReadOnlyList<AgentConversationTurn> history)
     {
         if (!CanSend || _conversation is not { } conversation) throw new InvalidOperationException("Check the model and workspace before sending.");
-        if (!conversation.ContinueFromTranscript(history)) throw new InvalidOperationException("Agent context needs a fresh workspace or exceeds its limits. Nothing was silently removed.");
-        await conversation.SendAsync(CurrentTurn(prompt));
+        var turn = CurrentTurn(prompt);
+        // Keep completed tool groups for an uninterrupted thread; a changed transcript,
+        // model, mode or workspace key falls back to a plain visible-transcript import.
+        if (!conversation.ContinueActiveThread(turn with { Conversation = history }) && !conversation.ContinueFromTranscript(history))
+            throw new InvalidOperationException("Agent context needs a fresh workspace or exceeds its limits. Nothing was silently removed.");
+        await conversation.SendAsync(turn);
         if (ReferenceEquals(_conversation, conversation)) Render();
         _ = RefreshBalanceAsync();
     }

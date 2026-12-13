@@ -109,12 +109,14 @@ public sealed class ThemeContractTests
         var picker = Assert.Single(xaml.Descendants(), element => element.Attribute("SelectionChanged")?.Value == "OnChatModeChanged");
         Assert.Equal("ChoicePicker", picker.Name.LocalName);
         Assert.Equal("Chat|Plan|Build", picker.Attribute("Options")?.Value);
+        Assert.Null(picker.Attribute("SelectedIndex"));
         var imports = xaml.Descendants().Where(element => element.Name.LocalName == "MenuFlyoutItem" && element.Attribute("Click")?.Value == "OnAttachFiles").ToArray();
         Assert.Equal(8, imports.Length);
         Assert.All(imports, item => Assert.Contains(item.Elements(), child => child.Name.LocalName == "MenuFlyoutItem.Icon"));
         var shell = File.ReadAllText(Path.Combine(AppDirectory(), "MainWindow.xaml.cs"));
         Assert.DoesNotContain("SetSection(\"agent\")", shell, StringComparison.Ordinal);
         var composer = File.ReadAllText(Path.Combine(AppDirectory(), "PlaygroundPage.xaml.cs"));
+        Assert.Contains("ChatModePicker.SelectedIndex = 0", composer, StringComparison.Ordinal);
         Assert.Contains("_agent.SelectMode(ChatModePicker.SelectedIndex == 2)", composer, StringComparison.Ordinal);
         Assert.Contains("AgentHost.Content = _agent", composer, StringComparison.Ordinal);
         Assert.DoesNotContain("picker.SelectedIndex = 0", composer, StringComparison.Ordinal);
@@ -136,6 +138,7 @@ public sealed class ThemeContractTests
         Assert.Contains("CreateDisposablePlanCopy()", code, StringComparison.Ordinal);
         Assert.Contains("WindowsPlatformProbe.TryReadSystemReport()", code, StringComparison.Ordinal);
         Assert.Contains("_approvalId = null; _conversation?.Decide(id, true)", code, StringComparison.Ordinal);
+        Assert.Contains("conversation.ContinueActiveThread(turn with { Conversation = history })", code, StringComparison.Ordinal);
         Assert.DoesNotContain("x:Name=\"PromptBox\"", xaml, StringComparison.Ordinal);
         Assert.DoesNotContain("Back to chat", xaml, StringComparison.Ordinal);
     }

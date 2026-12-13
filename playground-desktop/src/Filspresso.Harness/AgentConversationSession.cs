@@ -138,6 +138,34 @@ public sealed class AgentConversationSession : IDisposable
         lock (_gate) { if (_active is not null) return false; }
         Stop(true); _spendGate?.Reset(); return true;
     }
+    /// <summary>Idle-only continuation of the same keyed thread. The visible transcript
+    /// passed in <paramref name="turn"/> must still describe every completed turn, so an
+    /// edited/deleted turn falls back to a transcript import instead of silently keeping
+    /// stale tool results. Completed tool groups are preserved for the model.</summary>
+    public bool ContinueActiveThread(Turn turn)
+    {
+        var visible = turn.Conversation;
+        lock (_gate)
+        {
+            if (_disposed || _active is not null || _requiresReset || _conversation.Count == 0 ||
+                _conversation.Count >= 16 || _key is null || Key(turn) != _key || visible.Count != _conversation.Count) return false;
+            for (var index = 0; index < visible.Count; index++)
+            {
+                var shown = visible[index];
+                var kept = _conversation[index];
+                // A turn with tools renders all rounds' narration into one visible answer,
+                // while the stored assistant text is the final round only. The user message
+                // and turn count are the stable identity of the thread; an empty final answer
+                // may be shown with the UI's "No final answer" placeholder.
+                if (shown.UserMessage != kept.UserMessage || shown.History.Count > 0) return false;
+                if (kept.History.Count == 0 && kept.AssistantText.Length > 0 && shown.AssistantText != kept.AssistantText) return false;
+            }
+            _events.Clear(); _queued = null; _truncated = false;
+        }
+        _questions.Dismiss(); _consent.Clear();
+        if (_services is IAgentConsentBinding execution) execution.RevokeApprovals();
+        Notify(); return true;
+    }
     /// <summary>Idle-only bridge from the shared transcript. Prior turns are inert message
     /// data: never tool calls, restored execution consent, or a reset of the spend cap.</summary>
     public bool ContinueFromTranscript(IReadOnlyList<AgentConversationTurn> turns)
@@ -148,7 +176,7 @@ public sealed class AgentConversationSession : IDisposable
             if (_disposed || _active is not null || _requiresReset || snapshot.Length >= 16 ||
                 System.Text.Json.JsonSerializer.Serialize(snapshot).Length > 196608 ||
                 snapshot.Any(turn => turn.History.Count > 0 || string.IsNullOrWhiteSpace(turn.UserMessage) || turn.UserMessage.Length > 8000 || turn.AssistantText.Length > 32768)) return false;
-            _conversation.Clear(); _conversation.AddRange(snapshot.Select(turn => new AgentConversationTurn(turn.UserMessage, turn.AssistantText, Array.Empty<AgentExchange>()))); _events.Clear(); _key = null; _queued = null;
+            _conversation.Clear(); _conversation.AddRange(snapshot.Select(turn => new AgentConversationTurn(turn.UserMessage, turn.AssistantText, Array.Empty<AgentExchange>()))); _events.Clear(); _key = null; _queued = null; _truncated = false;
         }
         _questions.Dismiss(); _consent.Clear();
         if (_services is IAgentConsentBinding execution) execution.RevokeApprovals();

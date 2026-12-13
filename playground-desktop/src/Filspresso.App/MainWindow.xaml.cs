@@ -359,6 +359,7 @@ public sealed partial class MainWindow : Window
 
     private void ShowError(Exception error)
     {
+        App.RecordFailure(error);
         EntitlementBar.Message = error is System.Net.Http.HttpRequestException
             ? "Could not reach Filspresso. Check your connection and refresh."
             : "Account state could not be loaded. Try refreshing or signing in again.";

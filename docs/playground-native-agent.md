@@ -98,7 +98,10 @@ permission. All current/prior calls share duplicate-ID checks and 48-call/23-gro
 refused, never silently dropped. Compaction can summarize whole prior turns; the original
 system/current request and latest complete group remain. The existing three thresholds and
 separate summary billing are unchanged. This is local continuation, not durable native-run
-resumption or cross-device transcript sync.
+resumption or cross-device transcript sync. Desktop keeps completed native tool groups for an
+ordinary same-thread send; it reimports the visible transcript only when the turn count,
+user/assistant messages, model, mode or workspace instructions no longer match the live
+conversation.
 
 Both conversation coordinators support one explicitly user-queued, metered follow-up. It is
 sent only after successful completion, never after stop/dismissal/failure, and is not a retry.

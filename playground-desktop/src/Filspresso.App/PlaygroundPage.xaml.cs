@@ -67,6 +67,9 @@ public sealed partial class PlaygroundPage : UserControl, IDisposable
         _session = session;
         _displayAccount = services.Auth.Current?.Email;
         InitializeComponent();
+        // Set the initial mode after the tree exists. Setting it in XAML invokes
+        // OnChatModeChanged before later controls (the price hint, send button) exist.
+        ChatModePicker.SelectedIndex = 0;
         Transcript.ItemsSource = _transcript;
         SourcesList.ItemsSource = _sources;
         _session.Changed += OnSessionChanged;

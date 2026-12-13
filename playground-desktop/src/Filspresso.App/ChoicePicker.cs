@@ -25,6 +25,11 @@ public sealed class ChoicePicker : Button
         {
             if (Equals(_selected, value)) { Render(); return; }
             var before = _selected; _selected = value; Render();
+            // XAML applies Options/SelectedIndex while the page is still being built. Raising
+            // SelectionChanged then lets a handler touch controls declared later in the same
+            // file, which the XAML loader reports as "failed to assign SelectedIndex". The
+            // initial value still renders; interactions after load notify normally.
+            if (!IsLoaded) return;
             SelectionChanged?.Invoke(this, new SelectionChangedEventArgs(
                 before is null ? Array.Empty<object>() : new[] { before }, value is null ? Array.Empty<object>() : new[] { value }));
         }

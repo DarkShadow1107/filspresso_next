@@ -14,7 +14,7 @@
             </StackPanel>
             <TextBlock x:Name="ReviewStatus" TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource FilspressoMuted}" AutomationProperties.LiveSetting="Polite" />
             <TextBlock x:Name="ReviewError" TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource FilspressoAccent}" AutomationProperties.LiveSetting="Assertive" />
-            <local:ChoicePicker x:Name="ModeBox" Options="Plan suggestions|Build suggestions · no execution" SelectedIndex="0" SelectionChanged="OnModeChanged" HorizontalAlignment="Left" AutomationProperties.Name="Preview mode" />
+            <local:ChoicePicker x:Name="ModeBox" Options="Plan suggestions|Build suggestions · no execution" SelectionChanged="OnModeChanged" HorizontalAlignment="Left" AutomationProperties.Name="Preview mode" />
             <TextBox x:Name="PromptBox" Header="Task to preview" PlaceholderText="Describe the task…" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="80" MaxLength="8000" TextChanged="OnPromptChanged" />
             <Button x:Name="GenerateButton" Content="Preview · metered" IsEnabled="False" Click="OnGenerate" Style="{StaticResource QuietButtonStyle}" />
             <TextBlock Text="Every explicit generation is metered. Cancellation may still consume billed tokens. Generated claims are not evidence that any file was read or any test ran." TextWrapping="Wrap" FontSize="11" Foreground="{StaticResource FilspressoMuted}" />

@@ -16,7 +16,7 @@
                 <StackPanel Spacing="12">
                     <TextBlock x:Name="SystemCheck" TextWrapping="Wrap" FontSize="12" />
                     <TextBlock Text="Execution isolation · fixed while active" FontSize="11" Foreground="{StaticResource FilspressoMuted}" />
-                    <local:ChoicePicker x:Name="IsolationBox" Options="Windows Sandbox VM · preferred|Codex-style native restricted · shared host kernel" SelectedIndex="0" HorizontalAlignment="Left" SelectionChanged="OnIsolationChanged" AutomationProperties.Name="Execution isolation" />
+                    <local:ChoicePicker x:Name="IsolationBox" Options="Windows Sandbox VM · preferred|Codex-style native restricted · shared host kernel" HorizontalAlignment="Left" SelectionChanged="OnIsolationChanged" AutomationProperties.Name="Execution isolation" />
                     <TextBlock Text="Plan runs approved commands in a disposable copy that cannot be exported. Build uses a separate staged copy with approved writes and reviewed export. Switching modes discards the active workspace. Windows Sandbox is preferred; the separately qualified native fallback requires confirmation, shares the host kernel and is not a VM or Codex MXC." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource FilspressoMuted}" />
                     <TextBlock x:Name="ExecutionStatus" TextWrapping="Wrap" FontSize="12" />
                     <StackPanel Orientation="Horizontal" Spacing="12">
