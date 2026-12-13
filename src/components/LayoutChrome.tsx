@@ -5,8 +5,7 @@ import { usePathname, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import Navbar from "@/components/Navbar";
 import ScrollToTopButton from "@/components/ScrollToTopButton";
-import { isSignedIn, primeAuthState, subscribeAuthState } from "@/lib/authState";
-import { refreshCurrentAccount } from "@/lib/clientAuth";
+import { primeAuthState, renewAccountOnActivity, subscribeAuthState } from "@/lib/authState";
 import { observePageActivity } from "@/lib/clientActivity";
 
 function HomeNavbar() {
@@ -35,13 +34,7 @@ export default function LayoutChrome({ children }: PropsWithChildren) {
 		const unsubscribe = subscribeAuthState(() => setMounted((value) => value));
 
 		// Renew short-lived web credentials during use, not merely because a tab is open.
-		let nextRefresh = 0;
-		const stopWatching = observePageActivity(() => {
-			const now = Date.now();
-			if (!isSignedIn() || now < nextRefresh) return;
-			nextRefresh = now + 4 * 60_000;
-			void refreshCurrentAccount();
-		});
+		const stopWatching = observePageActivity(renewAccountOnActivity);
 
 		return () => {
 			window.removeEventListener("session-update", handleSessionUpdate);

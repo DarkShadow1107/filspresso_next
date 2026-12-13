@@ -23,6 +23,7 @@ nestjs-backend/src/*
 !nestjs-backend/src/desktop/
 nestjs-backend/src/desktop/*
 !nestjs-backend/src/desktop/playground-question-contract.ts
+!nestjs-backend/src/desktop/playground-agent-history.ts
 models
 docs
 tests

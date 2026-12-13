@@ -31,6 +31,7 @@ import { displayToolText } from "@/lib/playgroundToolText";
 import { AGENT_MESSAGE_LIMIT, projectAgentMessage } from "@/lib/playgroundAgentSources";
 import type { AgentMessageProjection } from "@/lib/playgroundAgentSources";
 import { readAccountSession } from "@/lib/accountSession";
+import { renewAccountOnActivity } from "@/lib/authState";
 import { observePageActivity } from "@/lib/clientActivity";
 import WorkspacePicker from "./WorkspacePicker";
 import WorkspacePopover from "./WorkspacePopover";
@@ -75,7 +76,9 @@ export default function PlaygroundWorkspace({ tier, access }: { tier: UserSubscr
 		const stopWatching = observePageActivity(touch);
 		const workerHeartbeat = window.setInterval(() => {
 			// A paused run or unattended tab does not keep its lease alive.
-			if (["running", "inspecting"].includes(agent.getSnapshot().phase)) touch();
+			const working = ["running", "inspecting"].includes(agent.getSnapshot().phase);
+			if (working) touch();
+			if (working || abortRef.current) renewAccountOnActivity();
 		}, 60_000);
 		return () => { stopWatching(); window.clearInterval(workerHeartbeat); };
 	}, [agent]);
