@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, HttpException, Injectable, Logger, NotFoundException, ServiceUnavailableException, type OnModuleInit, type OnModuleDestroy } from "@nestjs/common";
 import * as crypto from "crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { DatabaseService } from "../database/database.service";
 import { PlaygroundAgentTicketsService, actionDigest, executableCall, isAgentWorkspacePath, webActionAllowed } from "./playground-agent-tickets.service";
 import { PlaygroundSandboxService } from "./playground-sandbox.service";
@@ -35,10 +36,10 @@ function filePage(body: Record<string, unknown>, path: string, offset: number) {
 	const { text, totalBytes } = body;
 	if (body.path !== path || body.offset !== offset || typeof text !== "string" ||
 		typeof totalBytes !== "number" || !Number.isSafeInteger(totalBytes) || totalBytes > PROJECT_FILE_BYTES)
-		throw new Error("Invalid file read receipt.");
+		return null;
 	const bytes = Buffer.byteLength(text);
 	if (bytes > FILE_READ_CHUNK_SIZE || offset + bytes > totalBytes || (!bytes && offset !== totalBytes) ||
-		body.nextOffset !== (offset + bytes < totalBytes ? offset + bytes : null)) throw new Error("Invalid file range.");
+		body.nextOffset !== (offset + bytes < totalBytes ? offset + bytes : null)) return null;
 	let chunk = text;
 	while (JSON.stringify(chunk).length > 15_000) {
 		chunk = chunk.slice(0, Math.floor(chunk.length * 0.9)).replace(/[\uD800-\uDBFF]$/, "");
@@ -197,15 +198,29 @@ export class PlaygroundAgentActionsService implements OnModuleInit, OnModuleDest
 				result = { stdout: JSON.stringify({ files, offset, total, nextOffset: nextOffset < total ? nextOffset : null }), stderr: "", exitCode: 0, timedOut: false };
 			}
 			else if (proposal.call.name === "read_file") {
+				const path = arg("path");
+				const offset = typeof proposal.args.offset === "number" ? proposal.args.offset : 0;
+				const query = new URLSearchParams({ path, offset: String(offset), limit: String(FILE_READ_CHUNK_SIZE) });
+				const read = () => this.sandboxes.request(account, "GET", `/sandboxes/${row.sandbox_id}/file?${query}`, undefined, signal, { timeoutMs: 8_000, maxResponseBytes: 96 * 1024 });
+				const temporary = (error: unknown) => error instanceof HttpException && [409, 502, 503, 504].includes(error.getStatus());
 				try {
-					const path = arg("path");
-					const offset = typeof proposal.args.offset === "number" ? proposal.args.offset : 0;
-					const query = new URLSearchParams({ path, offset: String(offset), limit: String(FILE_READ_CHUNK_SIZE) });
-					const body = await this.sandboxes.request(account, "GET", `/sandboxes/${row.sandbox_id}/file?${query}`, undefined, signal, { maxResponseBytes: 96 * 1024 });
-					result = { stdout: filePage(body, path, offset), stderr: "", exitCode: 0, timedOut: false };
+					const body = await read().catch(async error => {
+						if (!temporary(error)) throw error;
+						// Retry only the bounded read, never the claimed action POST.
+						await delay(200, undefined, { signal });
+						return read();
+					});
+					const page = filePage(body, path, offset);
+					result = page === null
+						? { stdout: "", stderr: "The file response could not be verified. Skip this file and continue with other sources.", exitCode: 1, timedOut: false }
+						: { stdout: page, stderr: "", exitCode: 0, timedOut: false };
 				} catch (error) {
-					if (!(error instanceof HttpException) || error.getStatus() !== 400) throw error;
-					result = { stdout: "", stderr: "Read refused. Use list_files to check the exact case-sensitive path relative to the workspace root. Only read UTF-8 text with the offset returned by the previous page. Do not retry the same failed read.", exitCode: 1, timedOut: false };
+					signal?.throwIfAborted();
+					const badFile = error instanceof HttpException && [400, 413, 415, 422].includes(error.getStatus());
+					if (!badFile && !temporary(error)) throw error;
+					result = { stdout: "", exitCode: 1, timedOut: false, stderr: badFile
+						? "This file or byte range could not be read. Use list_files to verify the case-sensitive path or correct the offset. If it is still unreadable, skip it and continue."
+						: "The file read is still unavailable after a retry. Skip this file and continue with other sources." };
 				}
 			} else if (proposal.call.name === "list_documents") {
 				if (!this.documents) throw new Error("Account documents are unavailable.");

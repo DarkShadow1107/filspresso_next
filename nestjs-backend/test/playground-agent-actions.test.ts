@@ -277,6 +277,33 @@ test("large workspace files are read in bounded, repeatable chunks", async () =>
 	assert.throws(() => executableCall({ ...secondCall, arguments: '{"path":"src/main.py","offset":8388609}' }, "plan"));
 }));
 
+test("file reads retry temporary failures once and return other unreadable files as tool results", async () => enabled(async () => {
+	const state = setup();
+	const attempts = new Map<string, number>();
+	state.broker.request = async (_account, method, route) => {
+		assert.notEqual(method, "DELETE", "ordinary file failures must not discard the workspace");
+		if (!route.includes("/file?")) return { id: sandboxId, location: "hosted-docker", policyVersion: 2 };
+		const path = new URL(route, "http://broker").searchParams.get("path")!;
+		const count = (attempts.get(path) ?? 0) + 1;
+		attempts.set(path, count);
+		if (path === "missing.txt") throw new BadRequestException();
+		if (path === "unavailable.txt" || count === 1) throw new ServiceUnavailableException();
+		return { path, offset: 0, text: "ok", nextOffset: null, totalBytes: 2 };
+	};
+	for (const [id, path, exitCode, expectedAttempts] of [
+		["missing", "missing.txt", 1, 1],
+		["unavailable", "unavailable.txt", 1, 2],
+		["readable", "readable.txt", 0, 2],
+	] as const) {
+		const call: AgentCall = { id, name: "read_file", arguments: JSON.stringify({ path }) };
+		const action = await state.prepare(call);
+		const result = await state.service.execute(42, action.actionId, { approved: true, sandboxId, call });
+		assert.equal(result.status, "complete");
+		assert.equal(result.result?.exitCode, exitCode);
+		assert.equal(attempts.get(path), expectedAttempts);
+	}
+}));
+
 test("private document reads and approved downloads stay account scoped", async () => enabled(async () => {
 	const seen: unknown[] = [];
 	const docs = {

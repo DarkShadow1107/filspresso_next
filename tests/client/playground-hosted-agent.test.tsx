@@ -225,6 +225,36 @@ test("Plan reads use a signed one-shot server action without a mutation consent 
 	assert.equal(state.posts.filter(post => post.path.endsWith("/execute")).length, 1); await state.workspace.stop();
 });
 
+test("an invalid path without a ticket and a failed read do not stop the remaining reads", async () => {
+	const state = setup();
+	const read = (id: string, path: string): NativeCall => ({ id, name: "read_file", arguments: JSON.stringify({ path }) });
+	const batch = response([read("bad_path", "../outside"), read("missing", "missing.txt"), read("good", "README.md")]);
+	batch.action_tickets = batch.action_tickets!.filter(ticket => ticket.tool_call_id !== "bad_path");
+	const json = state.io.json;
+	state.io.json = async (...args) => {
+		const result = await json(...args);
+		return args[0].endsWith("/execute") && result.toolCallId === "missing"
+			? { ...result, result: { stdout: "", stderr: "File unavailable.", exitCode: 1, timedOut: false, truncated: false, durationMs: 1 } }
+			: result;
+	};
+	state.io.turn = async request => {
+		if (!request.history.length) return batch;
+		const results = request.history[0].tool_results;
+		assert.deepEqual(results.map(result => result.tool_call_id), ["bad_path", "missing", "good"]);
+		assert.match(results[0].content, /valid workspace-relative path/);
+		assert.match(results[1].content, /File unavailable/);
+		assert.match(results[2].content, /tool output/);
+		return response();
+	};
+	await state.workspace.check(); await state.workspace.startSandbox();
+	await state.workspace.run(context, "plan", "Read the project.");
+	assert.equal(state.workspace.getSnapshot().phase, "complete");
+	assert.equal(state.workspace.getSnapshot().workspace?.id, sandboxId);
+	assert.deepEqual([...state.challenges.keys()], ["missing", "good"]);
+	assert.equal(state.posts.some(post => post.method === "DELETE"), false);
+	await state.workspace.stop();
+});
+
 test("stopping at approval invalidates pending consent, clears account-scoped state and discards once", async () => {
 	const state = setup(); state.replies.push(response([command])); await state.workspace.check(); await state.workspace.startSandbox();
 	const running = state.workspace.run(context, "build", "Run."); const pending = (await waitFor(state.workspace, value => !!value.pendingApproval)).pendingApproval!;

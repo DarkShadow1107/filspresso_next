@@ -160,10 +160,10 @@ test("answer text, Markdown and XML never become actions", async () => {
 	assert.equal(services.invocations.length, 0); assert.equal(services.approvals.length, 0);
 });
 
-test("whole batches fail before dispatch for unknown tools, duplicates, malformed arguments or unsafe paths", async () => {
-	for (const invalid of [call("call_2", "unknown", "{}"), call("call_2", "read_file", '{"path":"../escape"}'),
+test("whole batches fail before dispatch for unknown tools, duplicates or malformed arguments", async () => {
+	for (const invalid of [call("call_2", "unknown", "{}"),
 		call("call_2", "read_file", '{"path":"a","path":"b"}'), call("call_2", "read_file", '{"path":"a","extra":1}'),
-		call("call_2", "read_file", '{"path":"NUL.txt"}'), call("call_1"), call("bad id")]) {
+		call("call_1"), call("bad id")]) {
 		const services = new Services(); services.replies.push(reply([call(), invalid]));
 		stopped(await collect(new NativeAgentLoop(services))); assert.equal(services.invocations.length, 0); assert.equal(services.approvals.length, 0);
 	}

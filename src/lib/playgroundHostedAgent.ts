@@ -2,7 +2,7 @@ import { AgentTransportError, nativeAgentModels, nativeConversationModels, nativ
 import { AgentPolicyRefusal, NativeAgentLoop, type AgentApproval, type AgentInvocation, type AgentLoopEvent, type AgentLoopServices, type AgentWorkspace } from "./playgroundAgentLoop";
 import { AgentConsentQueue } from "./playgroundAgentConsent";
 import { AgentQuestionQueue, type QuestionChallenge, type QuestionDecision } from "./playgroundQuestions";
-import { buildProposalReview, type ReviewContext, type ReviewMode } from "./playgroundAgentReview";
+import { buildProposalReview, isReviewWorkspacePath, type ReviewContext, type ReviewMode } from "./playgroundAgentReview";
 import { isSelectablePlaygroundModelKey, PLAYGROUND_SELECTABLE_MODEL_KEYS } from "./modelAccess";
 import { PROJECT_LIMITS, validateProject, type ProjectFile } from "./playgroundProject";
 import { normalizeToolPermissions, permissionForTool, type ToolPermissions } from "./playgroundToolPermissions";
@@ -75,6 +75,7 @@ export class HostedAgentServices implements AgentLoopServices {
 		this.pending.clear();
 		for (const call of reply.tool_calls) {
 			if (call.name === "question") continue; // Interaction has no executable ticket or broker dispatch.
+			if (call.name === "read_file" && !isReviewWorkspacePath(JSON.parse(call.arguments).path)) continue; // The loop pairs this local refusal without dispatch.
 			const ticket = reply.action_tickets?.find(item => item.tool_call_id === call.id);
 			if (!ticket || ticket.expires_at * 1000 <= Date.now() || this.pending.has(call.id) || this.pending.size >= 48) throw new Error("Missing, expired or repeated server action evidence.");
 			this.pending.set(call.id, { call: freeze({ ...call }), ticket: ticket.token, challenge: null, approved: false, consumed: false });
