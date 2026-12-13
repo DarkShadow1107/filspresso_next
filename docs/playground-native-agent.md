@@ -204,14 +204,15 @@ never new privileged instructions. Tool effects are declarations for proposal po
 **not trusted execution authorization**. Executors must independently enforce tool/path,
 workspace, ownership, mode and fresh consent boundaries.
 
-The contract permits 32 tools/parameters, 23 history groups, 8 calls per group, 48 distinct
-calls, 16 KiB argument strings, 262,144 context characters and 16,384 output tokens per
-turn. The web hosted workspace additionally accepts a client-selected window of 1–24 model
-turns and 1–48 calls. Plan and Build pause before exceeding either window, renewing the
-output budget, or compacting native history; **Continue** retains the workspace and extends
-only that metered window. It is not tool consent, never replays a completed action, and does
-not extend sandbox lifetime. **Stop here** keeps completed paired results for a follow-up;
-**Stop and discard** removes the workspace. Request/completion JSON is capped at 1 MiB; native template/tokenizer responses at
+The contract permits 32 tools/parameters, 256 history groups, 8 calls per group, 512 distinct
+call IDs, 16 KiB argument strings, 786,432 context characters and 16,384 output tokens per
+turn. The web hosted workspace accepts a separate, client-selected budget of 1–24 model
+turns and 1–48 calls. **Continue** starts another budget in the same workspace and carries
+the original paired history forward, without granting tool approval or replaying a completed
+action. The workspace expires after 15 minutes without activity; genuine page interaction
+and ongoing work renew its lease. **Stop here** keeps completed pairs and the workspace;
+the composer Stop removes the sandbox while keeping completed context for a follow-up.
+Request/completion JSON is capped at 1 MiB; native template/tokenizer responses at
 4 MiB. Tokenization includes tools and paired history and reserves output room separately.
 Agent context compaction is described below; uncompactable current inputs are rejected
 without dropping instructions or splitting native call/result pairs. Admission/tokenization/inference share a 120-second AI

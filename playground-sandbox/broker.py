@@ -35,7 +35,7 @@ MAX_PROJECT_REQUEST = 48 * 1024 * 1024
 MAX_OUTPUT = 1024 * 1024
 MAX_WORKSPACES = 8
 IDLE_SECONDS = 15 * 60
-MAX_LIFETIME = 60 * 60
+DISCARD_RECEIPT_SECONDS = 60 * 60
 _lock = threading.RLock()
 _touched: dict[str, float] = {}
 _busy: set[str] = set()
@@ -164,14 +164,18 @@ def owned(request: Request, identity: str, require_running: bool = True):
     if require_running and container.status != "running":
         raise HTTPException(404, "Sandbox is no longer running")
     with _lock:
+        if require_running and (identity in _removed or identity in _removals):
+            raise HTTPException(404, "Sandbox expired or was stopped")
         _touched[identity] = time.time()
     return container
 
 
-def remove(container):
+def remove(container, *, idle_before=None):
     identity = container.labels.get("filspresso.id", "")
     with _lock:
         if identity in _discarded:
+            return
+        if idle_before is not None and (identity in _busy or _touched.get(identity, 0) > idle_before):
             return
         pending = _removals.get(identity)
         if pending is None:
@@ -222,16 +226,13 @@ def reaper():
                     if time.monotonic() - when > 60:
                         _removed.pop(identity, None)
                 for identity, (_, _, when) in list(_discarded.items()):
-                    if time.monotonic() - when > MAX_LIFETIME:
+                    if time.monotonic() - when > DISCARD_RECEIPT_SECONDS:
                         _discarded.pop(identity, None)
             for container in scoped_containers():
-                identity = container.labels.get("filspresso.id", "")
-                created = float(container.labels.get("filspresso.created", "0"))
-                with _lock:
-                    touched = _touched.get(identity, created)
-                    busy = identity in _busy
-                if container.labels.get("filspresso.broker_epoch") != BROKER_EPOCH or time.time() - created > MAX_LIFETIME or (not busy and time.time() - touched > IDLE_SECONDS):
+                if container.labels.get("filspresso.broker_epoch") != BROKER_EPOCH:
                     remove(container)
+                else:
+                    remove(container, idle_before=time.time() - IDLE_SECONDS)
         except (DockerException, ValueError):
             continue
 

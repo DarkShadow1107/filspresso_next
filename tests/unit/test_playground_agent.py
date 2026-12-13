@@ -62,6 +62,22 @@ def test_shared_contract_and_native_calls_never_parse_answer_text():
     assert result["tool_calls"] == [] and "whoami" in result["text"]
 
 
+def test_native_request_keeps_history_across_continue_budgets():
+    request = deepcopy(FIXTURE["request"])
+    prototype = FIXTURE["reply"]["tool_calls"][0]
+    request["history"] = [
+        {"text": "", "tool_calls": [{**prototype, "id": f"read_{i}"}],
+         "tool_results": [{"tool_call_id": f"read_{i}", "content": "repository content\n" * 400}]}
+        for i in range(53)
+    ]
+    messages, _, _, seen = agent.validate_request(request)
+    assert len(seen) == 53
+    assert [item["tool_call_id"] for item in messages if item["role"] == "tool"] == [f"read_{i}" for i in range(53)]
+    request["history"][-1]["tool_calls"][0]["id"] = "read_0"
+    with pytest.raises(agent.AgentError):
+        agent.validate_request(request)
+
+
 def test_absolute_sandbox_root_reads_are_normalized_before_action_signing():
     body = deepcopy(FIXTURE["native"])
     body["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] = '{"path":"/workspace/Polo 9N 1.2 litre petrol engine"}'

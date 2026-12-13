@@ -31,6 +31,7 @@ import { displayToolText } from "@/lib/playgroundToolText";
 import { AGENT_MESSAGE_LIMIT, projectAgentMessage } from "@/lib/playgroundAgentSources";
 import type { AgentMessageProjection } from "@/lib/playgroundAgentSources";
 import { readAccountSession } from "@/lib/accountSession";
+import { observePageActivity } from "@/lib/clientActivity";
 import WorkspacePicker from "./WorkspacePicker";
 import WorkspacePopover from "./WorkspacePopover";
 import PlaygroundHelp from "./PlaygroundHelp";
@@ -69,6 +70,15 @@ export default function PlaygroundWorkspace({ tier, access }: { tier: UserSubscr
 	const [agent] = useState(() => new HostedAgentWorkspace());
 	const agentState = useSyncExternalStore(agent.subscribe, agent.getSnapshot, agent.getSnapshot);
 	const agentBusy = ["checking", "creating", "inspecting", "running", "awaiting_approval", "awaiting_question", "awaiting_continue", "stopping"].includes(agentState.phase);
+	useEffect(() => {
+		const touch = () => { void agent.touchWorkspace(); };
+		const stopWatching = observePageActivity(touch);
+		const workerHeartbeat = window.setInterval(() => {
+			// A paused run or unattended tab does not keep its lease alive.
+			if (["running", "inspecting"].includes(agent.getSnapshot().phase)) touch();
+		}, 60_000);
+		return () => { stopWatching(); window.clearInterval(workerHeartbeat); };
+	}, [agent]);
 	const [sidebarOpen, setSidebarOpen] = useState(false);
 	const [search, setSearch] = useState("");
 	const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -497,8 +507,7 @@ export default function PlaygroundWorkspace({ tier, access }: { tier: UserSubscr
 			if (!agent.getSnapshot().models.includes(model)) throw new Error("Tools are unavailable for this model.");
 			const thread = completedThread(messages);
 			const ids = thread.map(message => message.id);
-			const sandboxId = agent.getSnapshot().workspace?.id;
-			const threadKey = (messageIds: string[]) => JSON.stringify([conversationId, sandboxId, runMode, model, messageIds]);
+			const threadKey = (messageIds: string[]) => JSON.stringify([conversationId, runMode, model, messageIds]);
 			const checkpoint = checkpoints.current.get(conversationId);
 			const resume = activeThread.current?.key === threadKey(ids) && activeThread.current.checkpoint === checkpoint?.state;
 			if (!resume || !agent.continueActiveThread()) {
@@ -540,6 +549,7 @@ export default function PlaygroundWorkspace({ tier, access }: { tier: UserSubscr
 							inputTokens = event.inputTokens;
 							outputTokens += event.usage.completion_tokens;
 						}
+						if (event.kind === "context.compacted") setNotice(`Context compacted: ${event.context.tokensBefore.toLocaleString()} → ${event.context.tokensAfter.toLocaleString()} input tokens. Original tool results were retained.`);
 						if (event.kind === "tool.finished") {
 							const download = savedDownload(event.invocation);
 							if (download) documents.push(download);
@@ -553,7 +563,7 @@ export default function PlaygroundWorkspace({ tier, access }: { tier: UserSubscr
 				}
 				const failure = snapshot.phase === "failed" && snapshot.error && !events.some(event => event.kind === "stopped") ? snapshot.error : "";
 				const progress = { tools, documents: [...documents], inputTokens, outputTokens, seconds: (performance.now() - agentStarted) / 1000 };
-				setMessages(previous => previous.map(message => message.id === id ? { ...message, ...progress, content: [content, failure].filter(Boolean).join("\n\n"), failed: snapshot.phase === "failed" } : message));
+				setMessages(previous => previous.map(message => message.id === id ? { ...message, ...progress, content: [content, failure].filter(Boolean).join("\n\n"), failed: snapshot.phase === "failed" && snapshot.requiresReset } : message));
 			};
 			const unsubscribe = agent.subscribe(update);
 			try {
@@ -584,7 +594,7 @@ export default function PlaygroundWorkspace({ tier, access }: { tier: UserSubscr
 		else if (!agentState.requiresReset) void sendAgent(mode);
 	};
 
-	const lastMeasured = messages.findLast(message => message.role === "assistant" && !message.failed && !!message.inputTokens);
+	const lastMeasured = messages.findLast(message => message.role === "assistant" && !!message.inputTokens);
 	const compactNow = async () => {
 		if (compactNowRef.current || streaming || agentBusy || !isTextModelKey(model)) return;
 		const original = completedThread(messages);

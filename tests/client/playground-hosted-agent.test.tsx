@@ -141,12 +141,62 @@ test("stopping within a batch retains only completed pairs for a follow-up", asy
 		const group = request.conversation![0].history[0];
 		assert.deepEqual(group.tool_calls.map(call => call.id), ["read"]);
 		assert.deepEqual(group.tool_results.map(result => result.tool_call_id), ["read"]);
+		assert.equal(request.conversation![0].history.length, 1, "Continue must not silently shrink or omit completed tool groups");
 		return response();
 	};
 	await state.workspace.run(context, "build", "Summarize what you read");
 	assert.equal(state.workspace.getSnapshot().phase, "complete");
 	assert.equal(state.challenges.size, 1);
 	await state.workspace.stop();
+});
+
+test("stop discards the sandbox, then a reopened workspace uses the retained tool context", async () => {
+	const state = setup();
+	state.replies.push(response([{ id: "read", name: "read_file", arguments: '{"path":"main.py"}' }]));
+	await state.workspace.check(); await state.workspace.startSandbox();
+	const running = state.workspace.run(context, "plan", "Remember this repository", { maxTurns: 1, maxCalls: 2 });
+	await waitFor(state.workspace, snapshot => !!snapshot.pendingContinuation);
+	await state.workspace.stop(); await running;
+	assert.equal(state.workspace.getSnapshot().workspace, null);
+	assert.equal(state.workspace.getSnapshot().conversationTurns, 1);
+	assert.equal(state.posts.filter(post => post.method === "DELETE").length, 1);
+	await state.workspace.startSandbox();
+	assert.equal(state.workspace.continueActiveThread(), true);
+	state.io.turn = async request => {
+		assert.equal(request.conversation?.[0].history[0].tool_results[0].tool_call_id, "read");
+		return response();
+	};
+	await state.workspace.run(context, "plan", "What did you read?");
+	assert.equal(state.workspace.getSnapshot().phase, "complete");
+	await state.workspace.discardWorkspace();
+	assert.equal(state.workspace.getSnapshot().workspace, null);
+	assert.equal(state.workspace.getSnapshot().conversationTurns, 0);
+	assert.equal(state.workspace.continueActiveThread(), false);
+});
+
+test("workspace activity renews the lease without a model turn; idle expiry retains context", async t => {
+	const state = setup();
+	const clock = t.mock.method(Date, "now", () => 1_000_000);
+	const json = state.io.json;
+	let checks = 0;
+	state.io.json = async (...args) => {
+		if (args[0] === `/api/playground/sandbox/${sandboxId}` && args[1] === "GET") {
+			if (++checks === 2) throw new AgentTransportError(404, "SANDBOX_REFUSED");
+			return sandbox;
+		}
+		return json(...args);
+	};
+	state.replies.push(response());
+	await state.workspace.check(); await state.workspace.startSandbox();
+	await state.workspace.run(context, "plan", "Read the project.");
+	clock.mock.mockImplementation(() => 1_060_000);
+	await state.workspace.touchWorkspace(); await state.workspace.touchWorkspace();
+	assert.equal(checks, 1);
+	assert.equal(state.workspace.getSnapshot().workspace?.id, sandboxId);
+	clock.mock.mockImplementation(() => 2_000_000);
+	await state.workspace.touchWorkspace();
+	assert.equal(state.workspace.getSnapshot().workspace, null);
+	assert.equal(state.workspace.continueActiveThread(), true);
 });
 
 test("declining a turn extension leaves the workspace reusable; discard cancels a stale prompt", async () => {
@@ -196,9 +246,9 @@ test("lost action replies stop without POST retry and quarantine/discard instead
 test("unconfirmed discard remains non-reusable and exposes retry rather than fabricating teardown", async () => {
 	const state = setup(); await state.workspace.check(); await state.workspace.startSandbox(); const json = state.io.json;
 	state.io.json = async (...args) => { if (args[1] === "DELETE") throw new Error(); return json(...args); };
-	await state.workspace.stop(); assert.equal(state.workspace.getSnapshot().quarantined?.id, sandboxId); await state.workspace.startSandbox();
+	await state.workspace.discardWorkspace(); assert.equal(state.workspace.getSnapshot().quarantined?.id, sandboxId); await state.workspace.startSandbox();
 	assert.equal(state.posts.filter(post => post.path === "/api/playground/sandbox").length, 1);
-	state.io.json = json; await state.workspace.stop(); assert.equal(state.workspace.getSnapshot().quarantined, null);
+	state.io.json = json; await state.workspace.discardWorkspace(); assert.equal(state.workspace.getSnapshot().quarantined, null);
 });
 
 test("late availability and sandbox creation replies cannot repopulate a cleared account/view", async () => {
@@ -431,7 +481,7 @@ test("an unconfirmed late-created sandbox remains quarantined instead of being f
 	assert.equal(state.workspace.getSnapshot().creationPending, true);
 	creation.resolve({ ...sandbox }); await starting;
 	assert.equal(state.workspace.getSnapshot().quarantined?.id, sandboxId); assert.equal(state.workspace.getSnapshot().phase, "failed");
-	state.io.json = json; await state.workspace.stop(); assert.equal(state.workspace.getSnapshot().quarantined, null);
+	state.io.json = json; await state.workspace.discardWorkspace(); assert.equal(state.workspace.getSnapshot().quarantined, null);
 });
 
 test("shared paired-compaction receipts retain inspectable memory and reject invalid cuts/counts", () => {

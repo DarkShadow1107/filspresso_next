@@ -1,4 +1,5 @@
 import { parseQuestionForm } from "../../nestjs-backend/src/desktop/playground-question-contract";
+import { AGENT_HISTORY_LIMITS } from "../../nestjs-backend/src/desktop/playground-agent-history";
 import { isSelectablePlaygroundModelKey, PLAYGROUND_SELECTABLE_MODEL_KEYS } from "./modelAccess";
 /** Native model proposals only. This module has no executor or approval authority. */
 export type NativeTool = { name: string; description: string; effect: "read_only" | "mutation" | "execution" | "interaction"; parameters: Record<string, unknown> };
@@ -86,7 +87,7 @@ export function parseNativeAgentReply(body: Record<string, unknown>, request: Na
 		return { id: call.id, name: call.name, arguments: call.arguments };
 	});
 	if (calls.some(call => call.name === "question") && calls.length !== 1) throw new Error("Clarification must finish before the model can propose subsequent actions.");
-	if (ids.size > 48) throw new Error("Native tool proposal limit exceeded.");
+	if (ids.size > AGENT_HISTORY_LIMITS.calls) throw new Error("Native tool proposal limit exceeded.");
 	let compaction: NativeAgentCompaction | undefined;
 	if (body.compaction !== undefined) {
 		const value = body.compaction;

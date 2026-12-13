@@ -78,7 +78,7 @@ the sandbox account owner itself and sends the internal credential.
   Surviving detached children cause complete workload discard. Concurrent timeout/explicit
   teardown is single-flight; stopped receipts wait for actual daemon removal. Bounded,
   exact-owner tombstones confirm repeated discard without trusting arbitrary 404s.
-- Idle expiry: 15 minutes; hard lifetime: one hour. Workspaces are **ephemeral**.
+- Idle expiry: 15 minutes since the last owner-authorized activity. Workspaces are **ephemeral**.
   Download useful files before closing/discarding them. Sandbox CPU is not currently
   billed; model generation/media/compaction retain their normal token billing.
 - Chat compaction and hosted execution now record bounded durable run events, viewable in

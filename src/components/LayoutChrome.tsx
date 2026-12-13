@@ -5,8 +5,9 @@ import { usePathname, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import Navbar from "@/components/Navbar";
 import ScrollToTopButton from "@/components/ScrollToTopButton";
-import { primeAuthState, subscribeAuthState } from "@/lib/authState";
+import { isSignedIn, primeAuthState, subscribeAuthState } from "@/lib/authState";
 import { refreshCurrentAccount } from "@/lib/clientAuth";
+import { observePageActivity } from "@/lib/clientActivity";
 
 function HomeNavbar() {
 	return useSearchParams().get("page")?.trim() === "playground" ? null : <Navbar />;
@@ -33,16 +34,18 @@ export default function LayoutChrome({ children }: PropsWithChildren) {
 		window.addEventListener("session-update", handleSessionUpdate);
 		const unsubscribe = subscribeAuthState(() => setMounted((value) => value));
 
-		// Access tokens are short-lived; keep the session alive transparently.
-		const refreshTimer = window.setInterval(() => {
-			if (document.visibilityState === "visible") {
-				void refreshCurrentAccount();
-			}
-		}, 5 * 60 * 1000);
+		// Renew short-lived web credentials during use, not merely because a tab is open.
+		let nextRefresh = 0;
+		const stopWatching = observePageActivity(() => {
+			const now = Date.now();
+			if (!isSignedIn() || now < nextRefresh) return;
+			nextRefresh = now + 4 * 60_000;
+			void refreshCurrentAccount();
+		});
 
 		return () => {
 			window.removeEventListener("session-update", handleSessionUpdate);
-			window.clearInterval(refreshTimer);
+			stopWatching();
 			unsubscribe();
 		};
 	}, []);

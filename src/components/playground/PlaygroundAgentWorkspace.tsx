@@ -19,7 +19,7 @@ export function InlineAgentWorkspace({ workspace, model, mode, busy }: { workspa
 	const state = React.useSyncExternalStore(workspace.subscribe, workspace.getSnapshot, workspace.getSnapshot);
 	return <details className="pgw-workspace-options"><summary><WorkspaceIcon name="file" width={15} />Workspace<span>{state.workspace ? "Connected · offline" : "Not started"}</span></summary>
 		<p>{mode === "plan" ? "Read-only workspace and account-document tools." : "Build reads files and creates new PDF, DOCX, XLSX or PPTX downloads. Existing files are read-only."} Tool settings decide whether each action is allowed, asks, or is denied. Selecting a mode does not start a workspace.</p>
-		<div className="pgw-history-actions"><button type="button" className="pgw-outlined-button" disabled={busy} onClick={() => void workspace.check()}>Check availability</button><button type="button" className="pgw-outlined-button" disabled={busy || !state.executionEnabled || !state.models.includes(model) || !!state.workspace || !!state.quarantined} onClick={() => void workspace.startSandbox()}>Start workspace</button>{(state.workspace || state.quarantined) && <button type="button" className="pgw-text-button" disabled={state.phase === "stopping"} onClick={() => void workspace.stop()}>{state.quarantined ? "Retry discard" : "Discard workspace"}</button>}</div>
+		<div className="pgw-history-actions"><button type="button" className="pgw-outlined-button" disabled={busy} onClick={() => void workspace.check()}>Check availability</button><button type="button" className="pgw-outlined-button" disabled={busy || !state.executionEnabled || !state.models.includes(model) || !!state.workspace || !!state.quarantined} onClick={() => void workspace.startSandbox()}>Start workspace</button>{(state.workspace || state.quarantined) && <button type="button" className="pgw-text-button" disabled={state.phase === "stopping"} onClick={() => void workspace.discardWorkspace()}>{state.quarantined ? "Retry discard" : "Discard workspace"}</button>}</div>
 		{state.workspace && <PlaygroundProjectPanel key={state.workspace.id} workspace={workspace} busy={busy} readOnly />}
 		<p className="pgw-sidebar-note">Temporary hosted files, never your original folder. Stop/discard cancels pending approvals. Model turns and summaries are metered.</p>
 	</details>;
@@ -28,12 +28,11 @@ export function InlineAgentWorkspace({ workspace, model, mode, busy }: { workspa
 export function AgentInteractions({ workspace }: { workspace: HostedAgentWorkspace }) {
 	const state = React.useSyncExternalStore(workspace.subscribe, workspace.getSnapshot, workspace.getSnapshot);
 	const pause = state.pendingContinuation;
-	const reason = { turns: "Turn limit reached", calls: "Tool call limit reached", tokens: "Output budget reached", context: "Context window full" };
+	const reason = { turns: "Turn limit reached", calls: "Tool call limit reached", tokens: "Output budget reached" };
 	return <>
 		{pause && <section key={pause.id} className="pgw-recorded-event pgw-tool-approval" aria-label="Continue agent" aria-live="polite">
 			<h2>{reason[pause.reason]} · Continue?</h2>
 			<p>Used so far: {pause.turns} {pause.turns === 1 ? "turn" : "turns"} and {pause.calls} tool {pause.calls === 1 ? "call" : "calls"}. Continue in this workspace with the same limits ({pause.maxTurns} {pause.maxTurns === 1 ? "turn" : "turns"}, {pause.maxCalls} tool {pause.maxCalls === 1 ? "call" : "calls"}).</p>
-			{pause.rolling && <p>As context fills up during this run, the agent will keep recent results and use shorter excerpts of older activity.</p>}
 			<footer><small>Model usage is metered. Tool permissions still apply.</small>
 				<button type="button" className="pgw-text-button" onClick={() => workspace.decideContinuation(pause.id, false)}>Stop here</button>
 				<button type="button" className="pgw-primary-button" onClick={() => workspace.decideContinuation(pause.id, true)}>Continue</button>
@@ -98,7 +97,7 @@ export default function PlaygroundAgentWorkspace({ context, initialMode = "plan"
 		<div className="pgw-history-actions">
 			<button type="button" className="pgw-outlined-button" disabled={busy} onClick={() => void workspace.check()}>Check availability</button>
 			<button type="button" className="pgw-primary-button" disabled={busy || !state.executionEnabled || !state.models.includes(context.model) || !!state.workspace || !!state.quarantined} onClick={() => void workspace.startSandbox()}>Start workspace</button>
-			{(busy || state.workspace || state.quarantined) && <button type="button" className="pgw-outlined-button" disabled={state.phase === "stopping"} onClick={() => void workspace.stop()}>{state.quarantined ? "Retry discard" : "Stop and discard sandbox"}</button>}
+			{(busy || state.workspace || state.quarantined) && <button type="button" className="pgw-outlined-button" disabled={state.phase === "stopping"} onClick={() => state.workspace || state.quarantined ? void workspace.stop() : void workspace.discardWorkspace()}>{state.quarantined ? "Retry discard" : busy ? "Stop" : "Discard workspace"}</button>}
 			{state.conversationTurns > 0 && <button type="button" className="pgw-text-button" disabled={busy || state.requiresReset || !!state.quarantined} title="Retains project files; resets context and unlocks mode selection" onClick={() => { if (workspace.newConversation()) setPrompt(""); }}>New conversation</button>}
 		</div>
 		<p role="status" className="pgw-status-line">{state.phase === "checking" ? "Checking availability…" : state.phase === "creating" ? "Creating an isolated workspace…" : state.phase === "running" ? "Working · metered model turns" : state.phase === "awaiting_continue" ? "Paused · waiting for your decision" : state.phase === "awaiting_question" ? "Waiting for your answer · not execution approval" : state.phase === "awaiting_approval" ? "Review the proposed action below. Nothing runs before approval." : state.phase === "stopping" ? "Discarding workspace…" : state.workspace ? "Ready" : state.executionEnabled ? "Start a workspace to continue." : "Check availability to see whether this server supports hosted execution."}</p>

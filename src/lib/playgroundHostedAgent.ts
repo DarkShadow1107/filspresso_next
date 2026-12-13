@@ -168,10 +168,12 @@ export class HostedAgentWorkspace {
 	private conversationKey: string | null = null;
 	private queued: { context: ReviewContext; mode: ReviewMode; prompt: string } | null = null;
 	private active: AbortController | null = null;
+	private liveLoop: NativeAgentLoop | null = null;
 	private continuation: { id: string; resolve: (accepted: boolean) => void } | null = null;
 	private revision = 0;
 	private disposed = false;
 	private cleanup: { id: string; promise: Promise<boolean> } | null = null;
+	private lastWorkspaceTouch = 0;
 	private readonly unsubscribe: () => void;
 	private readonly unsubscribeQuestions: () => void;
 	constructor(private readonly io = defaultIo) {
@@ -183,6 +185,19 @@ export class HostedAgentWorkspace {
 		this.unsubscribe = this.consent.subscribe(changed); this.unsubscribeQuestions = this.questions.subscribe(changed);
 	}
 	getSnapshot = () => this.state;
+	async touchWorkspace() {
+		const workspace = this.state.workspace;
+		const now = Date.now();
+		if (!workspace || now - this.lastWorkspaceTouch < 60_000) return;
+		this.lastWorkspaceTouch = now;
+		try {
+			await this.io.json(`/api/playground/sandbox/${workspace.id}`, "GET", undefined, AbortSignal.timeout(8000), 8000, false);
+		} catch (error) {
+			if (!(error instanceof AgentTransportError) || error.status !== 404 || this.state.workspace !== workspace) return;
+			this.publish({ ...this.state, workspace: null, error: "The workspace expired after inactivity. Your conversation is still available." });
+			this.continuation?.resolve(false);
+		}
+	}
 	/** An explicit read-only observation of the SAME sandbox the agent uses. No model turn,
 	 * approval or write is created. Reads are sequential observations, not a filesystem-wide
 	 * atomic snapshot; other authenticated clients must not edit this sandbox concurrently. */
@@ -269,9 +284,9 @@ export class HostedAgentWorkspace {
 		return true;
 	}
 	/** Keep completed native tool groups only for an uninterrupted thread. The UI
-	 * checks the exact message IDs, checkpoint, mode and sandbox before resuming. */
+	 * checks the exact message IDs, checkpoint and mode before resuming. */
 	continueActiveThread(): boolean {
-		if (!this.conversation.length || !this.state.workspace || this.active || this.state.requiresReset || this.state.quarantined) return false;
+		if (!this.conversation.length || this.active || this.state.requiresReset || this.state.quarantined) return false;
 		if (this.conversation.length >= 16)
 			throw new Error("Agent context limit reached. Use Compact now before continuing.");
 		this.resetRunState();
@@ -337,12 +352,13 @@ export class HostedAgentWorkspace {
 			const workspace: AgentWorkspace = freeze({ id: body.id, location: "hosted-docker" });
 			if (!this.current(controller, revision)) {
 				const confirmed = await this.discard(workspace);
-				if (!confirmed && !this.disposed && !this.state.workspace) this.publish({ ...this.state, phase: "failed", quarantined: workspace,
+				if (!confirmed && !this.disposed && !this.state.workspace) this.publish({ ...this.state, phase: "failed", workspace: null,
+					quarantined: workspace,
 					error: "A late-created workspace could not be discarded. Do not start another; retry discard or contact an operator." });
 				return;
 			}
-			this.conversation = []; this.conversationKey = null;
-			this.publish({ ...this.state, phase: "ready", workspace, events: [], conversationTurns: 0, requiresReset: false, queuedPrompt: null, error: "" });
+			this.lastWorkspaceTouch = Date.now();
+			this.publish({ ...this.state, phase: "ready", workspace, events: [], requiresReset: false, queuedPrompt: null, error: "" });
 		} catch { if (this.current(controller, revision)) this.publish({ ...this.state, phase: "failed", error: "Sandbox creation was unavailable or unconfirmed. An unaddressable temporary workspace may expire by its idle limit." }); }
 		finally {
 			if (this.current(controller, revision)) this.active = null;
@@ -385,22 +401,24 @@ export class HostedAgentWorkspace {
 		let completed = false; let next: typeof this.queued = null;
 		try {
 			const loop = new NativeAgentLoop(services, agentBudget(budget), this.requestContinuation);
+			this.liveLoop = loop;
 			for await (const event of loop.run({ ...context }, mode, prompt, controller.signal, this.conversation)) {
 				if (!this.current(controller, revision)) break;
-				if (event.kind === "finished") { this.conversation.push(event.conversationTurn); completed = true; }
-				if (event.kind === "stopped" && event.byUser && event.conversationTurn) this.conversation.push(event.conversationTurn);
+				if (event.kind === "finished") { this.conversation.push(event.conversationTurn); completed = true; this.liveLoop = null; }
+				if (event.kind === "stopped" && event.conversationTurn) { this.conversation.push(event.conversationTurn); this.liveLoop = null; }
 				this.publish({ ...this.state, events: [...this.state.events, event].slice(-256) });
 			}
 			if (!this.current(controller, revision)) return;
 			const final = this.state.events.at(-1);
 			const declined = final?.kind === "stopped" && final.byUser;
-			this.publish({ ...this.state, phase: declined ? "ready" : final?.kind === "finished" ? "complete" : "failed", pendingApproval: null, pendingQuestion: null, conversationTurns: this.conversation.length, requiresReset: !completed && !declined,
-				workspace: services.invalidated ? null : workspace, quarantined: services.invalidated && !services.discardConfirmed ? workspace : null,
+			const keptContext = final?.kind === "stopped" && !!final.conversationTurn;
+			this.publish({ ...this.state, phase: declined ? "ready" : final?.kind === "finished" ? "complete" : "failed", pendingApproval: null, pendingQuestion: null, conversationTurns: this.conversation.length, requiresReset: !completed && !keptContext,
+				workspace: services.invalidated ? null : this.state.workspace, quarantined: services.invalidated && !services.discardConfirmed ? workspace : null,
 				error: declined ? "" : final?.kind === "stopped" ? final.message : final?.kind === "finished" ? "" : "Agent run did not record a completion." });
 		} catch { if (this.current(controller, revision)) this.publish({ ...this.state, phase: "failed", pendingApproval: null, pendingQuestion: null, requiresReset: true,
-			workspace: services.invalidated ? null : workspace, quarantined: services.invalidated && !services.discardConfirmed ? workspace : null, error: "Agent run stopped or failed. No automatic retry was attempted." }); }
+			workspace: services.invalidated ? null : this.state.workspace, quarantined: services.invalidated && !services.discardConfirmed ? workspace : null, error: "Agent run stopped or failed. No automatic retry was attempted." }); }
 		finally { if (this.current(controller, revision)) {
-			this.consent.clear(); this.questions.dismiss(); this.active = null;
+			this.consent.clear(); this.questions.dismiss(); this.active = null; this.liveLoop = null;
 			next = completed ? this.queued : null; this.queued = null;
 			this.state = freeze({ ...this.state, queuedPrompt: null });
 			if (!next) this.publish(this.state);
@@ -428,16 +446,28 @@ export class HostedAgentWorkspace {
 		if (!confirmed && this.cleanup?.promise === promise) this.cleanup = null;
 		return confirmed;
 	}
-	async stop(clearCapabilities = false) {
+	discardWorkspace() { return this.endWorkspace(true, false); }
+
+	private async endWorkspace(clearContext: boolean, clearCapabilities: boolean): Promise<void> {
 		const hadWork = !!this.active || !!this.state.workspace || !!this.state.quarantined || this.state.conversationTurns > 0;
 		const workspace = this.state.workspace ?? this.state.quarantined; const revision = ++this.revision;
-		this.active?.abort(); this.active = null; this.consent.clear(); this.questions.dismiss(); this.conversation = []; this.conversationKey = null; this.queued = null;
-		this.publish({ ...this.state, phase: workspace || this.state.creationPending ? "stopping" : "idle", workspace: null, quarantined: workspace, pendingApproval: null, pendingQuestion: null, pendingContinuation: undefined, conversationTurns: 0, requiresReset: false, queuedPrompt: null, events: [],
+		const progress = !clearContext ? this.liveLoop?.completedProgress : undefined;
+		this.active?.abort(); this.active = null; this.liveLoop = null; this.consent.clear(); this.questions.dismiss(); this.queued = null;
+		if (clearContext) { this.conversation = []; this.conversationKey = null; }
+		else if (progress) this.conversation.push(progress);
+		this.publish({ ...this.state, phase: workspace || this.state.creationPending ? "stopping" : "idle", workspace: null,
+			quarantined: workspace, pendingApproval: null, pendingQuestion: null, pendingContinuation: undefined,
+			conversationTurns: this.conversation.length, requiresReset: false, queuedPrompt: null,
+			events: clearContext ? [] : progress ? [...this.state.events, { kind: "stopped", byUser: true, message: progress.text, conversationTurn: progress }].slice(-256) as AgentLoopEvent[] : this.state.events,
 			...(clearCapabilities ? { models: [], executionEnabled: false } : {}), error: "" });
 		const confirmed = workspace ? await this.discard(workspace) : true;
-		if (this.revision === revision && !this.disposed) this.publish({ ...this.state, phase: this.state.creationPending ? "stopping" : confirmed ? "idle" : "failed", quarantined: confirmed ? null : workspace,
-			error: this.state.creationPending ? "Cancelling sandbox startup; waiting for its response before another workspace can start." : confirmed ? hadWork ? "Stopped and discarded. Model tokens may still have been billed." : "" : "Workspace removal could not be confirmed. Do not reuse it; retry discard or contact an operator." });
+		if (this.revision === revision && !this.disposed) this.publish({ ...this.state,
+			phase: this.state.creationPending ? "stopping" : confirmed ? "idle" : "failed", workspace: null, quarantined: confirmed ? null : workspace,
+			error: !confirmed ? "Workspace removal could not be confirmed. Do not reuse it; retry discard or contact an operator."
+				: hadWork && !clearContext ? "Stopped. The next request can start a new sandbox with the retained conversation." : "" });
 	}
+
+	stop(clearCapabilities = false) { return this.endWorkspace(clearCapabilities, clearCapabilities); }
 	dispose() { void this.stop(true); this.disposed = true; this.unsubscribe(); this.unsubscribeQuestions(); }
 }
 

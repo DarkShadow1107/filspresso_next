@@ -231,6 +231,7 @@ test("turn, call, generated-token and complete-group context limits stop before 
 
 test("confirmed extensions preserve progress across the graph, native history and call ceilings", async () => {
 	const services = new Services();
+	services.onInvoke = async (_workspace, proposal) => ({ ...result(), stdout: `${proposal.id}\n${"source text\n".repeat(600)}` });
 	for (let i = 0; i < 53; i++) services.replies.push(reply([call(`chunk_${i}`, "read_file", JSON.stringify({ path: "settings.cfg", offset: i * 12000 }))]));
 	services.replies.push(reply([], "All chunks read."));
 	const pauses: string[] = [];
@@ -242,9 +243,12 @@ test("confirmed extensions preserve progress across the graph, native history an
 	assert.equal(events.at(-1)?.kind, "finished");
 	assert.equal(services.requests.length, 54);
 	assert.equal(new Set(services.invocations.map(call => call.id)).size, 53);
+	assert.deepEqual(services.aborts, []);
 	for (const [i, request] of services.requests.entries()) {
 		assert.equal(request.message, "Inspect and fix.");
-		if (i) assert.equal(request.history.at(-1)?.tool_results[0].tool_call_id, `chunk_${i - 1}`);
+		assert.equal(request.history.length, i);
+		assert.deepEqual(request.history.map(group => group.tool_results[0].tool_call_id),
+			Array.from({ length: i }, (_, index) => `chunk_${index}`));
 	}
 });
 
@@ -310,7 +314,11 @@ test("approval deadlines never invoke or quarantine an undispatched workspace", 
 test("model and overall deadlines bound stalled inference without tool execution or retries", async () => {
 	for (const limits of [{ modelTimeoutMs: 15 }, { runTimeoutMs: 15 }]) {
 		const services = new Services(); services.onTurn = () => new Promise(() => {});
-		stopped(await collect(new NativeAgentLoop(services, limits))); assert.equal(services.requests.length, 1); assert.equal(services.invocations.length, 0); assert.equal(services.aborts.length, 0);
+		stopped(await collect(new NativeAgentLoop(services, limits)));
+		// The overall deadline also includes graph startup, so it can expire before dispatch.
+		if ("modelTimeoutMs" in limits) assert.equal(services.requests.length, 1);
+		else assert.ok(services.requests.length <= 1);
+		assert.equal(services.invocations.length, 0); assert.equal(services.aborts.length, 0);
 	}
 });
 

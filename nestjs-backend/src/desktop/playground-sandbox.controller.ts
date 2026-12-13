@@ -24,6 +24,11 @@ export class PlaygroundSandboxController {
 	create(@Req() req: Caller) { return this.sandboxes.request(Number(req.user?.id), "POST", "/sandboxes"); }
 	@Delete(":id")
 	stop(@Req() req: Caller, @Param("id") id: string) { return this.sandboxes.request(Number(req.user?.id), "DELETE", `/sandboxes/${identity(id)}`); }
+	@Get(":id")
+	@Throttle({ default: { limit: 12, ttl: 60_000 } })
+	touch(@Req() req: Caller, @Param("id") id: string) {
+		return this.sandboxes.request(Number(req.user?.id), "GET", `/sandboxes/${identity(id)}`);
+	}
 	@Get(":id/files")
 	files(@Req() req: Caller, @Param("id") id: string) {
 		return this.sandboxes.request(Number(req.user?.id), "GET", `/sandboxes/${identity(id)}/files`, undefined, undefined, { maxResponseBytes: 6 * 1024 * 1024 });

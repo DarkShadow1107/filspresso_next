@@ -12,6 +12,10 @@ from models.playground_questions import QUESTION_SCHEMA, validate_question
 from spectre.app.services.compaction_core import recent_group_cut
 
 MAX_BYTES = 1_048_576
+# Keep the native history bounds in sync with playground-agent-history.ts.
+MAX_HISTORY_GROUPS = 256
+MAX_HISTORY_CALLS = 512
+MAX_HISTORY_CHARACTERS = 786_432
 IDENTIFIER = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]{0,63}\Z")
 CALL_ID = re.compile(r"\A[A-Za-z0-9_-]{1,64}\Z")
 UUID = re.compile(r"\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z")
@@ -112,7 +116,7 @@ def validate_call(call, tools, seen):
 def validate_request(data):
     closed(data, ("version", "model", "text_model", "request_id", "mode", "message", "system_prompt", "temperature", "max_tokens", "input_context_tokens", "tools", "history", "session_uuid", "compaction_mode", "conversation", "execution_scope", "thinking_level"))
     try:
-        require(len(json.dumps(data, ensure_ascii=False).encode("utf-8")) <= MAX_BYTES)
+        require(len(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) <= MAX_BYTES)
     except (UnicodeError, RecursionError) as error:
         raise AgentError() from error
     require(type(data.get("version")) is int and data["version"] == 1 and data.get("mode") in ("plan", "build"))
@@ -123,7 +127,7 @@ def validate_request(data):
     require("session_uuid" not in data or (isinstance(data["session_uuid"], str) and UUID.fullmatch(data["session_uuid"])))
     require(isinstance(data.get("compaction_mode", "balanced"), str) and data.get("compaction_mode", "balanced") in THRESHOLDS)
     require(data.get("thinking_level", "off") in ("off", "default", "low", "medium", "high"))
-    require(isinstance(data.get("tools"), list) and len(data["tools"]) <= 32 and isinstance(data.get("history"), list) and len(data["history"]) <= 23)
+    require(isinstance(data.get("tools"), list) and len(data["tools"]) <= 32 and isinstance(data.get("history"), list) and len(data["history"]) <= MAX_HISTORY_GROUPS)
     tools = {}
     for tool in data["tools"]:
         closed(tool, ("name", "description", "parameters", "effect"))
@@ -143,7 +147,7 @@ def validate_request(data):
 
     def history(items):
         nonlocal characters, groups
-        require(isinstance(items, list) and len(items) <= 23)
+        require(isinstance(items, list) and len(items) <= MAX_HISTORY_GROUPS)
         for group in items:
             groups += 1
             closed(group, ("text", "tool_calls", "tool_results"))
@@ -166,7 +170,7 @@ def validate_request(data):
         groups += 1
         history(turn.get("history"))
     history(data["history"])
-    require(groups <= 23 and len(seen) <= 48 and characters <= 262144)
+    require(groups <= MAX_HISTORY_GROUPS and len(seen) <= MAX_HISTORY_CALLS and characters <= MAX_HISTORY_CHARACTERS)
     messages = render_messages(data)
     native_tools = [{"type": "function", "function": {"name": tool["name"], "description": tool["description"], "parameters": tool["parameters"]}} for tool in tools.values()]
     return messages, native_tools, tools, seen
@@ -235,7 +239,7 @@ def validate_completion(body, data, tools, seen):
                     call["arguments"] = json.dumps(args, ensure_ascii=False, separators=(",", ":"))
             calls.append(call)
         require(not any(call["name"] == "question" for call in calls) or len(calls) == 1)
-        require(len(seen) <= 48)
+        require(len(seen) <= MAX_HISTORY_CALLS)
         return {"version": 1, "text": content or "", "finish_reason": reason, "tool_calls": calls, "usage": usage}
     except (AgentError, TypeError, KeyError, ValueError) as error:
         raise AgentError("The native model response was incomplete or invalid. No tool proposal was released.", 502, "INVALID_AGENT_RESPONSE", usage) from error

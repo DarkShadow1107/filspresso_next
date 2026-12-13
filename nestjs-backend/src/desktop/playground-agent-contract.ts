@@ -1,7 +1,9 @@
 import { isInputContextLevel, MAX_INPUT_CONTEXT } from "./input-context";
 import { isQuestionSchema, parseQuestionForm } from "./playground-question-contract";
+import { AGENT_HISTORY_LIMITS } from "./playground-agent-history";
+
 /** Native proposals only. No transport field grants permission to execute a tool. */
-export const AGENT_MAX_BYTES = 1_048_576;
+export const AGENT_MAX_BYTES = AGENT_HISTORY_LIMITS.bytes;
 export const AGENT_TIMEOUT_MS = 120_000;
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const CALL_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -90,7 +92,7 @@ export function validateAgentRequest(raw: unknown, scope: "desktop" | "playgroun
 	requireValue(raw.session_uuid === undefined || (typeof raw.session_uuid === "string" && UUID.test(raw.session_uuid)));
 	requireValue(raw.compaction_mode === undefined || (typeof raw.compaction_mode === "string" && ["permissive", "balanced", "aggressive"].includes(raw.compaction_mode)));
 	requireValue(raw.thinking_level === undefined || (typeof raw.thinking_level === "string" && ["off", "default", "low", "medium", "high"].includes(raw.thinking_level)));
-	requireValue(Array.isArray(raw.tools) && raw.tools.length <= 32 && Array.isArray(raw.history) && raw.history.length <= 23);
+	requireValue(Array.isArray(raw.tools) && raw.tools.length <= 32 && Array.isArray(raw.history) && raw.history.length <= AGENT_HISTORY_LIMITS.groups);
 	const tools = new Map<string, AgentTool>();
 	for (const tool of raw.tools) {
 		requireValue(object(tool)); keys(tool, ["name", "description", "effect", "parameters"]);
@@ -102,7 +104,7 @@ export function validateAgentRequest(raw: unknown, scope: "desktop" | "playgroun
 	const seen = new Set<string>(); let characters = raw.message.length + String(raw.system_prompt ?? "").length + JSON.stringify(raw.tools).length;
 	let groups = 0;
 	const history = (items: unknown) => {
-		requireValue(Array.isArray(items) && items.length <= 23);
+		requireValue(Array.isArray(items) && items.length <= AGENT_HISTORY_LIMITS.groups);
 		for (const group of items) {
 			groups++;
 			requireValue(object(group)); keys(group, ["text", "tool_calls", "tool_results"]);
@@ -126,7 +128,7 @@ export function validateAgentRequest(raw: unknown, scope: "desktop" | "playgroun
 		}
 	}
 	history(raw.history);
-	requireValue(groups <= 23 && seen.size <= 48 && characters <= 262_144);
+	requireValue(groups <= AGENT_HISTORY_LIMITS.groups && seen.size <= AGENT_HISTORY_LIMITS.calls && characters <= AGENT_HISTORY_LIMITS.characters);
 	return { ...raw, system_prompt: raw.system_prompt ?? "" } as AgentRequest;
 }
 
@@ -143,7 +145,7 @@ export function validateAgentReply(raw: unknown, request: AgentRequest): AgentRe
 	const tools = new Map(request.tools.map(tool => [tool.name, tool]));
 	const calls = raw.tool_calls.map(item => call(item, tools, seen));
 	requireValue(!calls.some(item => item.name === "question") || calls.length === 1);
-	requireValue(seen.size <= 48);
+	requireValue(seen.size <= AGENT_HISTORY_LIMITS.calls);
 	let compaction: AgentCompaction | undefined;
 	if (raw.compaction !== undefined) {
 		const value = raw.compaction;
